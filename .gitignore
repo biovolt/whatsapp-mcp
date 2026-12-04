@@ -15,7 +15,8 @@ __pycache__/
 *.egg-info/
 
 # Local scripts (not part of repo)
-whatsapp-mcp-start.shwhatsapp-bridge/store/*.bak.*
+whatsapp-mcp-start.sh
+whatsapp-bridge/store/*.bak.*
 .DS_Store
 whatsapp-bridge/store
 otp-gateway/otp-gateway
