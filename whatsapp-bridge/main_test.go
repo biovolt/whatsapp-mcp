@@ -12,6 +12,7 @@ import (
 	"time"
 
 	waProto "go.mau.fi/whatsmeow/binary/proto"
+	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
 )
@@ -597,5 +598,42 @@ func TestCheckNumberHandler(t *testing.T) {
 				t.Fatalf("lookup phone %q", gotPhone)
 			}
 		})
+	}
+}
+
+func TestLookupOnWhatsAppSendsPlusPrefixedNumber(t *testing.T) {
+	var got []string
+	query := func(ctx context.Context, phones []string) ([]types.IsOnWhatsAppResponse, error) {
+		got = phones
+		return []types.IsOnWhatsAppResponse{{IsIn: true}}, nil
+	}
+	if on, err := lookupOnWhatsApp(context.Background(), "27821234567", query); err != nil || !on {
+		t.Fatalf("got %v, %v", on, err)
+	}
+	if len(got) != 1 || got[0] != "+27821234567" {
+		t.Fatalf("query phones %v, want [+27821234567]", got)
+	}
+}
+
+func TestLookupOnWhatsAppResults(t *testing.T) {
+	reply := func(res []types.IsOnWhatsAppResponse, err error) func(context.Context, []string) ([]types.IsOnWhatsAppResponse, error) {
+		return func(context.Context, []string) ([]types.IsOnWhatsAppResponse, error) { return res, err }
+	}
+	cases := []struct {
+		name    string
+		query   func(context.Context, []string) ([]types.IsOnWhatsAppResponse, error)
+		want    bool
+		wantErr bool
+	}{
+		{"in", reply([]types.IsOnWhatsAppResponse{{IsIn: true}}, nil), true, false},
+		{"out", reply([]types.IsOnWhatsAppResponse{{IsIn: false}}, nil), false, false},
+		{"no entry", reply(nil, nil), false, true},
+		{"error", reply(nil, errors.New("boom")), false, true},
+	}
+	for _, c := range cases {
+		on, err := lookupOnWhatsApp(context.Background(), "27821234567", c.query)
+		if on != c.want || (err != nil) != c.wantErr {
+			t.Errorf("%s: got %v, %v", c.name, on, err)
+		}
 	}
 }
