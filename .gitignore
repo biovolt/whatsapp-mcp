@@ -18,3 +18,5 @@ __pycache__/
 whatsapp-mcp-start.shwhatsapp-bridge/store/*.bak.*
 .DS_Store
 whatsapp-bridge/store
+otp-gateway/otp-gateway
+otp-gateway/otp-gateway.new

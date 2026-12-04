@@ -1,6 +1,8 @@
 [Unit]
 Description=OTP gateway (WhatsApp one-time codes)
 After=whatsapp-bridge.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 User=whatsapp
@@ -12,6 +14,11 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 
 [Install]
 WantedBy=multi-user.target

@@ -34,7 +34,7 @@ pending codes.
 2. HMAC signature: every request carries `X-Timestamp`, `X-Nonce` and
    `X-Signature`. The gateway refuses a bad signature, a timestamp more than
    300 s off, and a reused nonce, with `401 {"error":"unauthorized"}`.
-3. Limits: per phone 3 per 15 min and 10 per 24 h, per client IP 10 per hour,
+3. Limits: per phone 3 per 15 min and 10 per 24 h, per client IP 10 per hour (IPv6 counts per /64),
    200 per hour overall. Phones must start with an allowed prefix (default 27).
 
 The gateway only listens on `127.0.0.1` (it refuses to start otherwise). The
@@ -71,6 +71,9 @@ chmod 600 /etc/otp-gateway.env
 nano /etc/otp-gateway.env        # set OTP_SIGNING_SECRET and OTP_MESSAGE_TEMPLATE
 ```
 
+`OTP_SIGNING_SECRET` is empty in the example on purpose: the gateway refuses to
+start while it is empty, shorter than 32 bytes, or contains `REPLACE`.
+
 The env file holds the signing secret and is read by systemd as root, so
 `chmod 600` with owner root is right. Make the secret with
 `openssl rand -hex 32`.
@@ -95,7 +98,7 @@ fails with the last 30 log lines if `/healthz` does not return 200.
 
 ## Cloudflare setup
 
-Do these in order. Create the Access application before the tunnel route, so
+Do these in order. Create the service token and the Access application before the tunnel route, so
 the hostname is never public without Access (Cloudflare recommends this order:
 https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/ ).
 
@@ -143,23 +146,7 @@ https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-
 the command the dashboard shows, so prefer the dashboard's command. Run it on
 cnwa, not on your laptop.
 
-### 4. Create the Access application (before the route)
-
-From https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/ :
-
-1. Go to **Zero Trust** > **Access controls** > **Applications**.
-2. Select **Create new application**.
-3. Select **Self-hosted and private**.
-4. Select **Add public hostname** and choose the **Domain** (and the
-   subdomain, for example `otp`). The domain must be in an active zone in your
-   account.
-5. Under **Access policies**, add a policy (see step 5 below).
-6. In the **Additional settings** tab there is a setting named **401 Response
-   for Service Auth policies**. The docs say it returns a `401` when a request
-   lacks a valid service token. Turn it on if you want that.
-7. Select **Create**.
-
-### 5. Create the service token and the Service Auth policy
+### 4. Create the service token
 
 From https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/ :
 
@@ -168,16 +155,6 @@ From https://developers.cloudflare.com/cloudflare-one/access-controls/service-cr
 2. Copy the Client ID and the Client Secret. The docs say: "This is the only
    time Cloudflare Access will display the Client Secret." If you lose it you
    must make a new token.
-3. Create or edit an Access policy for the application and set its action to
-   **Service Auth**. The docs warn: "Make sure to set the policy action to
-   Service Auth; otherwise, Access will prompt for an identity provider login."
-4. Add an Include rule that selects the token (the **Service Token**
-   selector), and assign the policy to the application.
-
-Not verified: the dashboard menu path for managing reusable policies on their
-own (the policies page,
-https://developers.cloudflare.com/cloudflare-one/access-controls/policies/ ,
-does not give one). Create the policy from the application page as in step 4.
 
 Callers send these two headers on every request (same service token page):
 
@@ -188,6 +165,31 @@ CF-Access-Client-Secret: <CLIENT_SECRET>
 
 The PHP client already sends them from the config file.
 
+### 5. Create the Access application and its Service Auth policy (before the route)
+
+From https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/ :
+
+1. Go to **Zero Trust** > **Access controls** > **Applications**.
+2. Select **Create new application**.
+3. Select **Self-hosted and private**.
+4. Select **Add public hostname** and choose the **Domain** (and the
+   subdomain, for example `otp`). The domain must be in an active zone in your
+   account.
+5. Under **Access policies**, add a policy and set its action to
+   **Service Auth**. From the service token page: "Make sure to set the policy
+   action to Service Auth; otherwise, Access will prompt for an identity
+   provider login." Add an Include rule that selects the token from step 4
+   (the **Service Token** selector).
+6. In the **Additional settings** tab there is a setting named **401 Response
+   for Service Auth policies**. The docs say it returns a `401` when a request
+   lacks a valid service token. Turn it on if you want that.
+7. Select **Create**.
+
+Not verified: the dashboard menu path for managing reusable policies on their
+own (the policies page,
+https://developers.cloudflare.com/cloudflare-one/access-controls/policies/ ,
+does not give one). Create the policy from the application page as above.
+
 ### 6. Add the public hostname route to the tunnel
 
 From the create-remote-tunnel page (URL in step 3):
@@ -195,7 +197,7 @@ From the create-remote-tunnel page (URL in step 3):
 1. Select your tunnel from **Networking** > **Tunnels**, then open the
    **Routes** tab.
 2. Select **Add route**, then **Published application**.
-3. Enter the subdomain and select the **Domain** (the same as in step 4).
+3. Enter the subdomain and select the **Domain** (the same as in step 5).
 4. In **Service URL** enter `http://127.0.0.1:8090`.
 5. Select **Add route**.
 
@@ -225,12 +227,18 @@ code.
    the form. Do not upload `test-otp-client.php`.
 2. Copy `otp-config.example.php` to a path outside `public_html`, for example
    `/home/CPANELUSER/otp-config.php`, and fill in:
-   - `base_url`: `https://otp.your-domain.example` (the hostname from step 4)
-   - `cf_client_id`, `cf_client_secret`: from step 5
+   - `base_url`: `https://otp.your-domain.example` (the hostname from step 5)
+   - `cf_client_id`, `cf_client_secret`: from step 4
    - `signing_secret`: the same value as `OTP_SIGNING_SECRET` on cnwa
-3. `chmod 600` the config file. Never commit it.
+3. `chmod 600` the config file. Never commit it. That only keeps the secrets
+   private if PHP runs as the cPanel user (not verified for your host). If PHP
+   runs as another user, `600` would stop PHP reading the file: use `640` with
+   the web server's group, or ask the host how PHP is run.
 
-Sample use in a form handler (PHP 7.4 or 8, curl extension needed):
+Sample use in a form handler (PHP 7.4 or 8, curl extension needed). Send and
+verify are two separate steps of the form, and the phone that was sent the code
+is stored in the session so only that phone is registered after the code checks
+out.
 
 ```php
 <?php
@@ -239,20 +247,25 @@ require __DIR__ . '/otp-client.php';
 
 session_start();
 
-// Step 1: the user typed a phone number.
-$res = otp_send($_POST['phone']);
-if ($res['ok']) {
-    $_SESSION['otp_request_id'] = $res['request_id'];
-    // show the "enter your code" form
-} else {
-    // $res['error'] is one of: invalid_phone, rate_limited (see
-    // $res['retry_after'] seconds), send_failed, unauthorized,
-    // invalid_request, request_too_large, internal_error, unavailable
-}
-
-// Step 2: the user typed the code.
-if (otp_verify($_SESSION['otp_request_id'], $_POST['code'])) {
-    // phone is proven
+if (isset($_POST['phone'])) {
+    // Send step: the user typed a phone number.
+    $res = otp_send($_POST['phone']);
+    if ($res['ok']) {
+        $_SESSION['otp_request_id'] = $res['request_id'];
+        $_SESSION['otp_phone'] = $_POST['phone'];
+        // show the "enter your code" form
+    } else {
+        // $res['error'] is one of: invalid_phone, rate_limited (see
+        // $res['retry_after'] seconds), send_failed, unauthorized,
+        // invalid_request, request_too_large, internal_error, unavailable
+    }
+} elseif (isset($_POST['code'], $_SESSION['otp_request_id'], $_SESSION['otp_phone'])) {
+    // Verify step: the user typed the code.
+    $phone = $_SESSION['otp_phone'];
+    if (otp_verify($_SESSION['otp_request_id'], $_POST['code'])) {
+        unset($_SESSION['otp_request_id'], $_SESSION['otp_phone']);
+        // register $phone and ONLY $phone, never a phone from this request
+    }
 }
 ```
 
@@ -280,6 +293,11 @@ Expect `HTTP/1.1 200` and `{"request_id":"..."}`, and the code arrives on the
 phone. The signature recipe was checked against the shared test vector
 (secret `test-secret-0123456789abcdef0123456789`, ts `1700000000`, nonce
 `n0nce123`): it gives `7e88a2ae70799e4eeb9b99b511751f30677680b0ab269581d3aee3a03b44d1ea`.
+
+The secret is on the `openssl` command line, so any other user logged in to
+cnwa could read it with `ps` while the command runs. Use this only while you
+are the only person logged in. (A form that reads the key from a file was not
+checked against Debian's openssl, so it is not offered.)
 
 Do not paste the secret into shell history you keep. Clear it afterwards
 (`history -c`) or put a space before the command if your shell ignores
