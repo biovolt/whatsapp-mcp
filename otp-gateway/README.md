@@ -92,6 +92,12 @@ curl -s http://127.0.0.1:8090/healthz
 The last command prints `{"ok":true}`. If the service does not start:
 `journalctl -u otp-gateway -n 30 --no-pager`.
 
+The unit has `StartLimitIntervalSec=60` and `StartLimitBurst=5`. After a crash
+loop, `systemctl restart otp-gateway` (also from `update.sh`) is refused until
+the interval has passed. Run `systemctl reset-failed otp-gateway`, then start
+it again. (systemd.unit: "systemctl reset-failed will cause the restart rate
+counter for a service to be flushed".)
+
 After this, `/opt/whatsapp/whatsapp-mcp/update.sh` also pulls, rebuilds and
 restarts the gateway (it does so only when the `otp-gateway` unit exists) and
 fails with the last 30 log lines if `/healthz` does not return 200.
