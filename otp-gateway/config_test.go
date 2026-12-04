@@ -72,3 +72,11 @@ func TestLoadConfigErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfigRejectsPlaceholderSecret(t *testing.T) {
+	m := base()
+	m["OTP_SIGNING_SECRET"] = "REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_BYTES"
+	if _, err := LoadConfig(env(m)); err == nil {
+		t.Fatal("placeholder secret accepted")
+	}
+}

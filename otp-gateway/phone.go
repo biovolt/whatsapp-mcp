@@ -3,36 +3,49 @@ package main
 import (
 	"errors"
 	"strings"
+	"unicode"
 )
 
 // NormalizePhone turns a typed phone number into digits only (no "+").
 func NormalizePhone(raw, defaultCountry string, allowedPrefixes []string) (string, error) {
 	var digits strings.Builder
-	for i, r := range raw {
+	plus := false
+	for _, r := range raw {
 		switch {
+		case unicode.Is(unicode.Cf, r): // invisible direction marks from copy and paste
 		case r >= '0' && r <= '9':
 			digits.WriteRune(r)
-		case r == ' ' || r == '-' || r == '(' || r == ')' || r == '.':
-		case r == '+' && i == 0:
+		case unicode.IsSpace(r) || r == '-' || r == '(' || r == ')' || r == '.':
+		case r == '+' && digits.Len() == 0 && !plus:
+			plus = true
 		default:
 			return "", errors.New("invalid character in phone number")
 		}
 	}
 	d := digits.String()
-	if !strings.HasPrefix(raw, "+") {
+	if !plus {
 		if strings.HasPrefix(d, "00") {
 			d = d[2:]
 		} else if strings.HasPrefix(d, "0") {
 			d = defaultCountry + d[1:]
 		}
 	}
+	for _, p := range allowedPrefixes {
+		if !strings.HasPrefix(d, p) {
+			continue
+		}
+		d = p + strings.TrimPrefix(d[len(p):], "0") // drop the trunk zero, as in +27 (0)82
+		if p == "27" {
+			if len(d) != 11 {
+				return "", errors.New("South African numbers must be 11 digits with the country code")
+			}
+		} else if len(d) < 10 || len(d) > 15 {
+			return "", errors.New("phone number must be 10 to 15 digits")
+		}
+		return d, nil
+	}
 	if len(d) < 10 || len(d) > 15 {
 		return "", errors.New("phone number must be 10 to 15 digits")
-	}
-	for _, p := range allowedPrefixes {
-		if strings.HasPrefix(d, p) {
-			return d, nil
-		}
 	}
 	return "", errors.New("phone number prefix not allowed")
 }

@@ -404,7 +404,7 @@ func TestEveryRequestLogsExactlyOneLine(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("want 3 lines, got %d: %q", len(lines), buf.String())
 	}
-	for i, want := range []string{"path=/healthz status=200", "path=/nope status=404", "path=/v1/otp/send status=200 phone=*******4567"} {
+	for i, want := range []string{`path="/healthz" status=200`, `path="/nope" status=404`, `path="/v1/otp/send" status=200 phone=*******4567`} {
 		if !strings.Contains(lines[i], want) {
 			t.Fatalf("line %d %q lacks %q", i, lines[i], want)
 		}
@@ -412,4 +412,34 @@ func TestEveryRequestLogsExactlyOneLine(t *testing.T) {
 	if strings.Contains(buf.String(), "27821234567") {
 		t.Fatal("full phone logged")
 	}
+}
+
+func TestLogLineCannotBeForgedThroughPath(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	hr := newHarness(t, nil)
+	hr.do("GET", "/x%0apath=/forged", nil, false)
+	if n := len(strings.Split(strings.TrimSpace(buf.String()), "\n")); n != 1 {
+		t.Fatalf("want 1 log line, got %d: %q", n, buf.String())
+	}
+}
+
+func TestRetryAfterIsTheLargestRefusingWait(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitPhone15m = 1; c.LimitPhone24h = 1 })
+	wantStatus(t, hr.send("0821234567", "203.0.113.1"), 200)
+	hr.now = hr.now.Add(time.Minute)
+	rec := hr.send("0821234567", "203.0.113.1")
+	wantStatus(t, rec, 429)
+	if ra := decode(t, rec)["retry_after"]; ra != float64(24*3600-60) {
+		t.Fatalf("retry_after %v, want the 24h wait %d", ra, 24*3600-60)
+	}
+}
+
+func TestIPv6LimitIsPerSlash64(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitIP1h = 2 })
+	wantStatus(t, hr.send("0820000001", "2001:db8:1:2::1"), 200)
+	wantStatus(t, hr.send("0820000002", "2001:db8:1:2:ffff::9"), 200)
+	wantStatus(t, hr.send("0820000003", "2001:db8:1:2:1234::5"), 429) // same /64
+	wantStatus(t, hr.send("0820000003", "2001:db8:1:3::1"), 200)      // different /64
 }

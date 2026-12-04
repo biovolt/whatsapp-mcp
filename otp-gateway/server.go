@@ -73,7 +73,7 @@ func (l *logWriter) WriteHeader(status int) {
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	lw := &logWriter{ResponseWriter: w, status: http.StatusOK}
 	s.mux.ServeHTTP(lw, r)
-	log.Printf("path=%s status=%d phone=%s reason=%q", r.URL.Path, lw.status, maskPhone(lw.phone), lw.reason)
+	log.Printf("path=%q status=%d phone=%s reason=%q", r.URL.Path, lw.status, maskPhone(lw.phone), lw.reason)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -129,8 +129,8 @@ func (s *server) post(h handlerFunc) http.HandlerFunc {
 }
 
 // admit checks all four limits and records on all of them only if every one
-// allows. A refusal returns the first refusing limiter's wait, rounded up to
-// whole seconds (minimum 1), and records nothing.
+// allows. A refusal returns the longest wait among the refusing limiters,
+// rounded up to whole seconds (minimum 1), and records nothing.
 func (s *server) admit(phone, ip string, now time.Time) (ok bool, retryAfter int) {
 	s.limitMu.Lock()
 	defer s.limitMu.Unlock()
@@ -138,19 +138,36 @@ func (s *server) admit(phone, ip string, now time.Time) (ok bool, retryAfter int
 		l   *Limiter
 		key string
 	}{{s.phone15m, phone}, {s.phone24h, phone}, {s.ip1h, ip}, {s.global1h, "all"}}
+	refused := false
 	for _, c := range checks {
 		if allowed, wait := c.l.Check(c.key, now); !allowed {
 			secs := int((wait + time.Second - 1) / time.Second)
 			if secs < 1 {
 				secs = 1
 			}
-			return false, secs
+			refused = true
+			if secs > retryAfter {
+				retryAfter = secs
+			}
 		}
+	}
+	if refused {
+		return false, retryAfter
 	}
 	for _, c := range checks {
 		c.l.Record(c.key, now)
 	}
 	return true, 0
+}
+
+// ipKey is the per-IP limit key: one address for IPv4, the whole /64 for IPv6
+// (one user normally owns a /64).
+func ipKey(addr netip.Addr) string {
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String()
+	}
+	return addr.String()
 }
 
 func (s *server) handleSend(ctx context.Context, body []byte, now time.Time) outcome {
@@ -169,7 +186,7 @@ func (s *server) handleSend(ctx context.Context, body []byte, now time.Time) out
 	if err != nil {
 		return fail(http.StatusBadRequest, "invalid_phone", err.Error(), "")
 	}
-	if ok, retry := s.admit(phone, addr.Unmap().String(), now); !ok {
+	if ok, retry := s.admit(phone, ipKey(addr), now); !ok {
 		return outcome{
 			status: http.StatusTooManyRequests,
 			body:   map[string]any{"error": "rate_limited", "retry_after": retry},

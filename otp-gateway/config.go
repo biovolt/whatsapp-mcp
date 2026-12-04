@@ -62,6 +62,9 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if len(c.SigningSecret) < 32 {
 		return Config{}, fmt.Errorf("OTP_SIGNING_SECRET must be at least 32 bytes")
 	}
+	if strings.Contains(c.SigningSecret, "REPLACE") {
+		return Config{}, fmt.Errorf("OTP_SIGNING_SECRET is still the placeholder")
+	}
 	if !strings.Contains(c.MessageTemplate, "{code}") {
 		return Config{}, fmt.Errorf("OTP_MESSAGE_TEMPLATE must contain {code}")
 	}
