@@ -2,7 +2,7 @@
 
 Sends a 6 digit one-time code to a phone over WhatsApp (through the local
 whatsapp-bridge) and checks the code later. A cPanel website calls it over the
-internet. It runs on cnwa (192.168.10.224) next to `whatsapp-bridge`.
+internet. It runs on the bridge host next to `whatsapp-bridge`.
 
 Status of the Cloudflare facts below: each one cites the Cloudflare docs page
 it came from (fetched 2026-12-04). Anything the docs did not confirm says
@@ -45,7 +45,7 @@ pending codes.
 ### The three security layers
 
 1. Cloudflare Access: a Service Auth policy on the public hostname. A request
-   without the service token headers never reaches cnwa.
+   without the service token headers never reaches the bridge host.
 2. HMAC signature: every request carries `X-Timestamp`, `X-Nonce` and
    `X-Signature`. The gateway refuses a bad signature, a timestamp more than
    300 s off, and a reused nonce, with `401 {"error":"unauthorized"}`.
@@ -73,10 +73,10 @@ tunnel is the only way in.
 | `OTP_LIMIT_GLOBAL_1H` | `200` | positive integer |
 | `OTP_LIMIT_NOT_ON_WA_1H` | `10` | positive integer |
 
-## Install on cnwa
+## Install on the bridge host
 
 The unit runs as user `whatsapp`, the same user as `whatsapp-bridge`
-(install.sh sets `SERVICE_USER=whatsapp`). Run as root on cnwa (git runs as `whatsapp`, which owns the checkout; git as root
+(install.sh sets `SERVICE_USER=whatsapp`). Run as root on the bridge host (git runs as `whatsapp`, which owns the checkout; git as root
 would fail with "dubious ownership"):
 
 ```
@@ -137,7 +137,7 @@ Not verified. This was not looked up in the docs. Use Cloudflare's own
 account (the Access application page says the domain "must belong to an active
 zone in your account").
 
-### 2. Install cloudflared on cnwa
+### 2. Install cloudflared on the bridge host
 
 Debian or Ubuntu, from https://pkg.cloudflare.com/index.html ("Any Debian Based
 Distribution", stable):
@@ -159,14 +159,14 @@ From https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudf
 1. In the Cloudflare dashboard go to **Networking** > **Tunnels**.
 2. Select **Create Tunnel** and name the tunnel.
 3. Choose your operating system, then copy the installation command and run it
-   in a terminal on cnwa.
+   in a terminal on the bridge host.
 
 The service install command with a token is
 `sudo cloudflared service install <TOKEN>`. This exact form is shown on
 https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/remote-tunnel-permissions/
 (in the token rotation steps). The create-tunnel page itself only says to copy
 the command the dashboard shows, so prefer the dashboard's command. Run it on
-cnwa, not on your laptop.
+the bridge host, not on your laptop.
 
 ### 4. Create the service token
 
@@ -251,7 +251,7 @@ code.
    `/home/CPANELUSER/otp-config.php`, and fill in:
    - `base_url`: `https://otp.your-domain.example` (the hostname from step 5)
    - `cf_client_id`, `cf_client_secret`: from step 4
-   - `signing_secret`: the same value as `OTP_SIGNING_SECRET` on cnwa
+   - `signing_secret`: the same value as `OTP_SIGNING_SECRET` on the bridge host
 3. `chmod 600` the config file. Never commit it. That only keeps the secrets
    private if PHP runs as the cPanel user (not verified for your host). If PHP
    runs as another user, `600` would stop PHP reading the file: use `640` with
@@ -302,7 +302,7 @@ applies to all visitors together.
 Run these after install. Replace `otp.your-domain.example` with the real
 hostname.
 
-### A. On cnwa, direct to the gateway, signed
+### A. On the bridge host, direct to the gateway, signed
 
 This builds the signature the same way the code does:
 HMAC-SHA256 over `ts \n nonce \n METHOD \n path \n body`, lowercase hex.
@@ -322,7 +322,7 @@ WhatsApp (use a number you know is not registered). Expect `HTTP/1.1 400` and
 `{"error":"not_on_whatsapp"}`, and no message sent.
 
 The secret is on the `openssl` command line, so any other user logged in to
-cnwa could read it with `ps` while the command runs. Use this only while you
+the bridge host could read it with `ps` while the command runs. Use this only while you
 are the only person logged in. (A form that reads the key from a file was not
 checked against Debian's openssl, so it is not offered.)
 
