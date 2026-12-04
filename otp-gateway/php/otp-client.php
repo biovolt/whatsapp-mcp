@@ -15,8 +15,11 @@ function otp_config()
 
 // True only for a real config: https base_url (plain http only to 127.0.0.1 for
 // local tests) and secrets that are set and not the example placeholder.
-function otp_config_usable(array $cfg)
+function otp_config_usable($cfg)
 {
+    if (!is_array($cfg)) {
+        return false;
+    }
     foreach (['signing_secret', 'cf_client_secret'] as $key) {
         if (!isset($cfg[$key]) || !is_string($cfg[$key]) || $cfg[$key] === '' || strpos($cfg[$key], 'REPLACE') !== false) {
             return false;
