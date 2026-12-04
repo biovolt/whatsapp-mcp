@@ -34,7 +34,6 @@ $sig = otp_sign(
 );
 check('otp_sign matches the shared test vector', $sig === '7e88a2ae70799e4eeb9b99b511751f30677680b0ab269581d3aee3a03b44d1ea');
 
-$_SERVER['REMOTE_ADDR'] = '203.0.113.7';
 check('otp_send returns unavailable when the gateway is unreachable', otp_send('0821234567') === ['ok' => false, 'error' => 'unavailable']);
 check('otp_verify returns false when the gateway is unreachable', otp_verify('abc', '123456') === false);
 

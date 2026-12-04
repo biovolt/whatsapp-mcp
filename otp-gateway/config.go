@@ -9,11 +9,11 @@ import (
 )
 
 type Config struct {
-	Listen, SigningSecret, BridgeURL, MessageTemplate, DefaultCountry   string
-	AllowedPrefixes                                                     []string
-	TTL                                                                 time.Duration
-	MaxAttempts, LimitPhone15m, LimitPhone24h, LimitIP1h, LimitGlobal1h int
-	LimitNotOnWA1h                                                      int
+	Listen, SigningSecret, BridgeURL, MessageTemplate, DefaultCountry string
+	AllowedPrefixes                                                   []string
+	TTL                                                               time.Duration
+	MaxAttempts, LimitPhone15m, LimitPhone24h, LimitGlobal1h          int
+	LimitNotOnWA1m                                                    int
 }
 
 var digitsRe = regexp.MustCompile(`^[0-9]+$`)
@@ -51,9 +51,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		MaxAttempts:     num("OTP_MAX_ATTEMPTS", 5),
 		LimitPhone15m:   num("OTP_LIMIT_PHONE_15M", 3),
 		LimitPhone24h:   num("OTP_LIMIT_PHONE_24H", 10),
-		LimitIP1h:       num("OTP_LIMIT_IP_1H", 10),
 		LimitGlobal1h:   num("OTP_LIMIT_GLOBAL_1H", 200),
-		LimitNotOnWA1h:  num("OTP_LIMIT_NOT_ON_WA_1H", 10),
+		LimitNotOnWA1m:  num("OTP_LIMIT_NOT_ON_WA_1M", 10),
 	}
 	if firstErr != nil {
 		return Config{}, firstErr

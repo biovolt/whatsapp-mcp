@@ -10,7 +10,7 @@ it came from (fetched 2026-12-04). Anything the docs did not confirm says
 
 ## What it does
 
-- `POST /v1/otp/send` with `{"phone": "...", "client_ip": "..."}`. Returns
+- `POST /v1/otp/send` with `{"phone": "..."}`. Returns
   `{"request_id": "..."}`. The code goes to the phone by WhatsApp. Before
   sending, it asks the bridge (`POST /api/check-number` with `{"phone":"<digits>"}`,
   answers `{"on_whatsapp":true|false}`) whether the number is on WhatsApp, so the
@@ -25,14 +25,14 @@ Error codes (JSON `{"error": "<code>"}`): `unauthorized` 401, `invalid_request`
 `request_too_large` 413 (body over 4096 bytes), `method_not_allowed` 405,
 `send_failed` 502 (bridge down or slow, or the WhatsApp lookup failed, including
 when WhatsApp leaves the number out of its reply), `not_on_whatsapp` 400 (the number has
-no WhatsApp; nothing is sent; at most 10 of these per hour in total, see below), `internal_error` 500.
+no WhatsApp; nothing is sent; at most 10 of these per minute in total, see below), `internal_error` 500.
 
 A failed lookup (`send_failed`) only uses up the global hourly limit. It does not
-count against the per-phone or per-IP limits.
+count against the per-phone limits.
 
-A `not_on_whatsapp` reply has its own shared budget of 10 per hour
-(`OTP_LIMIT_NOT_ON_WA_1H`), counted over all visitors together. It does not use
-up the global send limit, the per-phone limits or the per-IP limit. When that
+A `not_on_whatsapp` reply has its own shared budget of 10 per minute
+(`OTP_LIMIT_NOT_ON_WA_1M`), counted over all visitors together. It does not use
+up the global send limit or the per-phone limits. When that
 budget is full, the reply is `rate_limited` 429 with `retry_after` seconds
 instead, and nothing is counted. Numbers that are on WhatsApp are never held
 back by this budget.
@@ -49,8 +49,9 @@ pending codes.
 2. HMAC signature: every request carries `X-Timestamp`, `X-Nonce` and
    `X-Signature`. The gateway refuses a bad signature, a timestamp more than
    300 s off, and a reused nonce, with `401 {"error":"unauthorized"}`.
-3. Limits: per phone 3 per 15 min and 10 per 24 h, per client IP 10 per hour (IPv6 counts per /64),
-   200 sends per hour overall, and 10 "not on WhatsApp" answers per hour overall (a separate budget, `OTP_LIMIT_NOT_ON_WA_1H`, default 10). Phones must start with an allowed prefix (default 27).
+3. Limits: per phone 3 per 15 min and 10 per 24 h,
+   200 sends per hour overall, and 10 "not on WhatsApp" answers per minute overall (a separate budget, `OTP_LIMIT_NOT_ON_WA_1M`, default 10). Phones must start with an allowed prefix (default 27).
+   Ten different numbers that are on WhatsApp can all be sent a code within the same minute. The gateway is reached only by the cPanel server through the tunnel, so it cannot see visitors and has no per-visitor limit.
 
 The gateway only listens on `127.0.0.1` (it refuses to start otherwise). The
 tunnel is the only way in.
@@ -69,9 +70,8 @@ tunnel is the only way in.
 | `OTP_MAX_ATTEMPTS` | `5` | positive integer |
 | `OTP_LIMIT_PHONE_15M` | `3` | positive integer |
 | `OTP_LIMIT_PHONE_24H` | `10` | positive integer |
-| `OTP_LIMIT_IP_1H` | `10` | positive integer |
 | `OTP_LIMIT_GLOBAL_1H` | `200` | positive integer |
-| `OTP_LIMIT_NOT_ON_WA_1H` | `10` | positive integer |
+| `OTP_LIMIT_NOT_ON_WA_1M` | `10` | positive integer |
 
 ## Install on the bridge host
 
@@ -293,9 +293,8 @@ if (isset($_POST['phone'])) {
 ```
 
 `unavailable` is the client's own code for a network failure or an unexpected
-reply. The client sends `$_SERVER['REMOTE_ADDR']` as `client_ip`. If the site
-sits behind a proxy, that is the proxy's address and the per-IP limit then
-applies to all visitors together.
+reply. The client sends only the phone (send) or the request id and code
+(verify), and no visitor address.
 
 ## Live checks
 
@@ -309,12 +308,12 @@ HMAC-SHA256 over `ts \n nonce \n METHOD \n path \n body`, lowercase hex.
 Use your own phone number. This sends a real WhatsApp message.
 
 ```
-S='PASTE_OTP_SIGNING_SECRET'; TS=$(date +%s); N=$(openssl rand -hex 16); B='{"phone":"0821234567","client_ip":"203.0.113.7"}'; SIG=$(printf '%s\n%s\n%s\n%s\n%s' "$TS" "$N" POST /v1/otp/send "$B" | openssl dgst -sha256 -hmac "$S" | awk '{print $NF}'); curl -s -i -m 20 -X POST http://127.0.0.1:8090/v1/otp/send -H 'Content-Type: application/json' -H "X-Timestamp: $TS" -H "X-Nonce: $N" -H "X-Signature: $SIG" --data "$B"
+S='PASTE_OTP_SIGNING_SECRET'; TS=$(date +%s); N=$(openssl rand -hex 16); B='{"phone":"0821234567"}'; SIG=$(printf '%s\n%s\n%s\n%s\n%s' "$TS" "$N" POST /v1/otp/send "$B" | openssl dgst -sha256 -hmac "$S" | awk '{print $NF}'); curl -s -i -m 20 -X POST http://127.0.0.1:8090/v1/otp/send -H 'Content-Type: application/json' -H "X-Timestamp: $TS" -H "X-Nonce: $N" -H "X-Signature: $SIG" --data "$B"
 ```
 
 Expect `HTTP/1.1 200` and `{"request_id":"..."}`, and the code arrives on the
 phone. The signature recipe was checked against the shared test vector
-(secret `test-secret-0123456789abcdef0123456789`, ts `1700000000`, nonce
+(body as in `sign_test.go`, secret `test-secret-0123456789abcdef0123456789`, ts `1700000000`, nonce
 `n0nce123`): it gives `7e88a2ae70799e4eeb9b99b511751f30677680b0ab269581d3aee3a03b44d1ea`.
 
 Number not on WhatsApp: run the same command with a number that has no

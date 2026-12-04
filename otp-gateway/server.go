@@ -8,7 +8,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +30,6 @@ type server struct {
 	limitMu  sync.Mutex // makes check-then-record across the limiters atomic
 	phone15m *Limiter
 	phone24h *Limiter
-	ip1h     *Limiter
 	global1h *Limiter
 	notOnWA  *Limiter // shared bucket for "not on WhatsApp" answers
 }
@@ -46,9 +44,8 @@ func NewServer(cfg Config, sender Sender, clock func() time.Time) http.Handler {
 		store:    NewStore(cfg.TTL, cfg.MaxAttempts, rand.Reader),
 		phone15m: NewLimiter(cfg.LimitPhone15m, 15*time.Minute),
 		phone24h: NewLimiter(cfg.LimitPhone24h, 24*time.Hour),
-		ip1h:     NewLimiter(cfg.LimitIP1h, time.Hour),
 		global1h: NewLimiter(cfg.LimitGlobal1h, time.Hour),
-		notOnWA:  NewLimiter(cfg.LimitNotOnWA1h, time.Hour),
+		notOnWA:  NewLimiter(cfg.LimitNotOnWA1m, time.Minute),
 		mux:      http.NewServeMux(),
 	}
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -136,19 +133,19 @@ type recordMode int
 const (
 	recordNone   recordMode = iota // check only
 	recordGlobal                   // the global limit only (a failed lookup that sends nothing)
-	recordAll                      // all four limits (a message is sent)
+	recordAll                      // all three limits (a message is sent)
 )
 
-// admit checks all four limits and records per mode only if every one
+// admit checks all three limits and records per mode only if every one
 // allows. A refusal returns the longest wait among the refusing limiters,
 // rounded up to whole seconds (minimum 1), and records nothing.
-func (s *server) admit(phone, ip string, now time.Time, mode recordMode) (ok bool, retryAfter int) {
+func (s *server) admit(phone string, now time.Time, mode recordMode) (ok bool, retryAfter int) {
 	s.limitMu.Lock()
 	defer s.limitMu.Unlock()
 	checks := []struct {
 		l   *Limiter
 		key string
-	}{{s.phone15m, phone}, {s.phone24h, phone}, {s.ip1h, ip}, {s.global1h, "all"}}
+	}{{s.phone15m, phone}, {s.phone24h, phone}, {s.global1h, "all"}}
 	refused := false
 	for _, c := range checks {
 		if allowed, wait := c.l.Check(c.key, now); !allowed {
@@ -166,7 +163,7 @@ func (s *server) admit(phone, ip string, now time.Time, mode recordMode) (ok boo
 		return false, retryAfter
 	}
 	if mode == recordGlobal {
-		checks = checks[3:]
+		checks = checks[2:]
 	}
 	if mode != recordNone {
 		for _, c := range checks {
@@ -193,16 +190,6 @@ func (s *server) admitNotOnWA(now time.Time) (ok bool, retryAfter int) {
 	return false, retryAfter
 }
 
-// ipKey is the per-IP limit key: one address for IPv4, the whole /64 for IPv6
-// (one user normally owns a /64).
-func ipKey(addr netip.Addr) string {
-	addr = addr.Unmap()
-	if addr.Is6() {
-		return netip.PrefixFrom(addr, 64).Masked().String()
-	}
-	return addr.String()
-}
-
 // lookupTimeout bounds the WhatsApp lookup so lookup plus send stays under the
 // 20 s HTTP write timeout and the PHP client's 20 s timeout.
 var lookupTimeout = 5 * time.Second
@@ -217,21 +204,16 @@ func rateLimited(phone string, retryAfter int) outcome {
 
 func (s *server) handleSend(ctx context.Context, body []byte, now time.Time) outcome {
 	var req struct {
-		Phone    string `json:"phone"`
-		ClientIP string `json:"client_ip"`
+		Phone string `json:"phone"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		return fail(http.StatusBadRequest, "invalid_request", "bad json", "")
-	}
-	addr, err := netip.ParseAddr(strings.TrimSpace(req.ClientIP))
-	if err != nil {
-		return fail(http.StatusBadRequest, "invalid_request", "missing or bad client_ip", "")
 	}
 	phone, err := NormalizePhone(strings.TrimSpace(req.Phone), s.cfg.DefaultCountry, s.cfg.AllowedPrefixes)
 	if err != nil {
 		return fail(http.StatusBadRequest, "invalid_phone", err.Error(), "")
 	}
-	if ok, retry := s.admit(phone, ipKey(addr), now, recordNone); !ok {
+	if ok, retry := s.admit(phone, now, recordNone); !ok {
 		return rateLimited(phone, retry)
 	}
 	// The lookup runs without limitMu (a network call), so admit again below
@@ -251,7 +233,7 @@ func (s *server) handleSend(ctx context.Context, body []byte, now time.Time) out
 	if lookupErr != nil {
 		mode = recordGlobal
 	}
-	if ok, retry := s.admit(phone, ipKey(addr), now, mode); !ok {
+	if ok, retry := s.admit(phone, now, mode); !ok {
 		return rateLimited(phone, retry)
 	}
 	if lookupErr != nil {

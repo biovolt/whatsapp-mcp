@@ -76,16 +76,11 @@ function otp_post($path, array $payload)
     return [$status, $data];
 }
 
-function otp_client_ip()
-{
-    return isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : '';
-}
-
 // Returns ['ok'=>true,'request_id'=>...] or ['ok'=>false,'error'=>..., 'retry_after'=>?int].
 function otp_send($phone)
 {
     $unavailable = ['ok' => false, 'error' => 'unavailable'];
-    $res = otp_post('/v1/otp/send', ['phone' => $phone, 'client_ip' => otp_client_ip()]);
+    $res = otp_post('/v1/otp/send', ['phone' => $phone]);
     if ($res === null) {
         return $unavailable;
     }
@@ -109,7 +104,6 @@ function otp_verify($requestId, $code)
     $res = otp_post('/v1/otp/verify', [
         'request_id' => $requestId,
         'code' => $code,
-        'client_ip' => otp_client_ip(),
     ]);
     if ($res === null) {
         return false;

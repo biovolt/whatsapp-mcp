@@ -68,7 +68,7 @@ func testConfig() Config {
 		Listen: "127.0.0.1:8090", SigningSecret: testSecret, BridgeURL: "http://127.0.0.1:8080",
 		MessageTemplate: "Your code is {code}. It expires soon.", DefaultCountry: "27",
 		AllowedPrefixes: []string{"27"}, TTL: 5 * time.Minute, MaxAttempts: 5,
-		LimitPhone15m: 3, LimitPhone24h: 10, LimitIP1h: 10, LimitGlobal1h: 200, LimitNotOnWA1h: 10,
+		LimitPhone15m: 3, LimitPhone24h: 10, LimitGlobal1h: 200, LimitNotOnWA1m: 10,
 	}
 }
 
@@ -97,14 +97,14 @@ func (hr *harness) do(method, path string, body []byte, sign bool) *httptest.Res
 	return rec
 }
 
-func (hr *harness) send(phone, ip string) *httptest.ResponseRecorder {
-	b, _ := json.Marshal(map[string]string{"phone": phone, "client_ip": ip})
+func (hr *harness) send(phone string) *httptest.ResponseRecorder {
+	b, _ := json.Marshal(map[string]string{"phone": phone})
 	return hr.do("POST", "/v1/otp/send", b, true)
 }
 
 // sendConcurrent is send without touching the harness's shared nonce counter.
-func (hr *harness) sendConcurrent(phone, ip string, n int) *httptest.ResponseRecorder {
-	b, _ := json.Marshal(map[string]string{"phone": phone, "client_ip": ip})
+func (hr *harness) sendConcurrent(phone string, n int) *httptest.ResponseRecorder {
+	b, _ := json.Marshal(map[string]string{"phone": phone})
 	ts := fmt.Sprint(hr.now.Unix())
 	nonce := fmt.Sprintf("conc%012d", n)
 	req := httptest.NewRequest("POST", "/v1/otp/send", bytes.NewReader(b))
@@ -147,7 +147,7 @@ func wantError(t *testing.T, rec *httptest.ResponseRecorder, status int, code st
 
 func TestSendHappyPath(t *testing.T) {
 	hr := newHarness(t, nil)
-	rec := hr.send("082 123 4567", "203.0.113.7")
+	rec := hr.send("082 123 4567")
 	wantStatus(t, rec, 200)
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		t.Fatalf("content type %q", ct)
@@ -171,7 +171,7 @@ func TestSendHappyPath(t *testing.T) {
 func TestUnsignedRejected(t *testing.T) {
 	hr := newHarness(t, nil)
 	for _, p := range []string{"/v1/otp/send", "/v1/otp/verify"} {
-		rec := hr.do("POST", p, []byte(`{"phone":"0821234567","client_ip":"203.0.113.7"}`), false)
+		rec := hr.do("POST", p, []byte(`{"phone":"0821234567"}`), false)
 		wantStatus(t, rec, 401)
 		if strings.TrimSpace(rec.Body.String()) != `{"error":"unauthorized"}` {
 			t.Fatalf("%s body %q", p, rec.Body.String())
@@ -184,7 +184,7 @@ func TestUnsignedRejected(t *testing.T) {
 
 func TestBadSignatureRejected(t *testing.T) {
 	hr := newHarness(t, nil)
-	body := []byte(`{"phone":"0821234567","client_ip":"203.0.113.7"}`)
+	body := []byte(`{"phone":"0821234567"}`)
 	req := httptest.NewRequest("POST", "/v1/otp/send", bytes.NewReader(body))
 	req.Header.Set("X-Timestamp", fmt.Sprint(hr.now.Unix()))
 	req.Header.Set("X-Nonce", "abcdefghij0123456")
@@ -199,7 +199,7 @@ func TestBadSignatureRejected(t *testing.T) {
 
 func TestSignatureCoversPathWithoutQuery(t *testing.T) {
 	hr := newHarness(t, nil)
-	b := []byte(`{"phone":"0821234567","client_ip":"203.0.113.7"}`)
+	b := []byte(`{"phone":"0821234567"}`)
 	wantStatus(t, hr.do("POST", "/v1/otp/send?x=1", b, true), 200)
 }
 
@@ -216,7 +216,7 @@ func TestBodyTooLarge(t *testing.T) {
 func TestInvalidPhone(t *testing.T) {
 	hr := newHarness(t, nil)
 	for _, p := range []string{"abc", "123", "+441234567890", ""} {
-		wantError(t, hr.send(p, "203.0.113.7"), 400, "invalid_phone")
+		wantError(t, hr.send(p), 400, "invalid_phone")
 	}
 	if hr.sender.count() != 0 {
 		t.Fatal("sender called")
@@ -225,29 +225,48 @@ func TestInvalidPhone(t *testing.T) {
 
 func TestPhoneWhitespaceTrimmedAndNormalisedPassedToStore(t *testing.T) {
 	hr := newHarness(t, nil)
-	wantStatus(t, hr.send("  0821234567\n", "203.0.113.7"), 200)
+	wantStatus(t, hr.send("  0821234567\n"), 200)
 	// same phone typed differently counts against the same limit
-	wantStatus(t, hr.send("+27 82-123 4567", "203.0.113.7"), 200)
-	wantStatus(t, hr.send("0027821234567", "203.0.113.7"), 200)
-	wantStatus(t, hr.send("(082) 123 4567", "203.0.113.7"), 429)
+	wantStatus(t, hr.send("+27 82-123 4567"), 200)
+	wantStatus(t, hr.send("0027821234567"), 200)
+	wantStatus(t, hr.send("(082) 123 4567"), 429)
 }
 
-func TestMissingClientIP(t *testing.T) {
+func TestBadJSONRejected(t *testing.T) {
 	hr := newHarness(t, nil)
-	wantError(t, hr.send("0821234567", ""), 400, "invalid_request")
-	wantError(t, hr.send("0821234567", "not an ip"), 400, "invalid_request")
 	wantError(t, hr.do("POST", "/v1/otp/send", []byte(`{nope`), true), 400, "invalid_request")
+	wantError(t, hr.do("POST", "/v1/otp/verify", []byte(`{nope`), true), 400, "invalid_request")
 	if hr.sender.count() != 0 {
 		t.Fatal("sender called")
+	}
+}
+
+func TestLegacyClientIPFieldIsIgnored(t *testing.T) {
+	hr := newHarness(t, nil)
+	for _, ip := range []string{`"203.0.113.7"`, `""`, `"not an ip"`, `5`} {
+		wantStatus(t, hr.do("POST", "/v1/otp/send", []byte(`{"phone":"0821234567","client_ip":`+ip+`}`), true), 200)
+		hr.now = hr.now.Add(time.Hour)
+	}
+	rec := hr.do("POST", "/v1/otp/verify", []byte(`{"request_id":"ffffffffffffffffffffffffffffffff","code":"123456","client_ip":"x"}`), true)
+	wantStatus(t, rec, 200)
+}
+
+func TestTenDifferentNumbersOnWhatsAppInOneMinuteAllSucceed(t *testing.T) {
+	hr := newHarness(t, nil)
+	for i := 0; i < 10; i++ {
+		wantStatus(t, hr.send(fmt.Sprintf("08212345%02d", i)), 200)
+	}
+	if hr.sender.count() != 10 {
+		t.Fatalf("sent %d messages, want 10", hr.sender.count())
 	}
 }
 
 func TestPhoneLimit(t *testing.T) {
 	hr := newHarness(t, nil)
 	for i := 0; i < 3; i++ {
-		wantStatus(t, hr.send("0821234567", fmt.Sprintf("203.0.113.%d", i+1)), 200)
+		wantStatus(t, hr.send("0821234567"), 200)
 	}
-	rec := hr.send("0821234567", "203.0.113.50")
+	rec := hr.send("0821234567")
 	wantStatus(t, rec, 429)
 	ra, ok := decode(t, rec)["retry_after"].(float64)
 	if !ok || ra <= 0 || ra != float64(int(ra)) {
@@ -261,11 +280,11 @@ func TestPhoneLimit(t *testing.T) {
 func TestRetryAfterRoundsUp(t *testing.T) {
 	hr := newHarness(t, nil)
 	for i := 0; i < 3; i++ {
-		wantStatus(t, hr.send("0821234567", "203.0.113.1"), 200)
+		wantStatus(t, hr.send("0821234567"), 200)
 		hr.now = hr.now.Add(time.Second)
 	}
 	// oldest hit was 3 s ago, window 15 min
-	rec := hr.send("0821234567", "203.0.113.1")
+	rec := hr.send("0821234567")
 	wantStatus(t, rec, 429)
 	if ra := decode(t, rec)["retry_after"]; ra != float64(15*60-3) {
 		t.Fatalf("retry_after %v", ra)
@@ -275,61 +294,52 @@ func TestRetryAfterRoundsUp(t *testing.T) {
 func TestPhone24hLimit(t *testing.T) {
 	hr := newHarness(t, func(c *Config) { c.LimitPhone24h = 4 })
 	for i := 0; i < 4; i++ {
-		wantStatus(t, hr.send("0821234567", "203.0.113.1"), 200)
+		wantStatus(t, hr.send("0821234567"), 200)
 		hr.now = hr.now.Add(16 * time.Minute) // clears the 15 minute window each time
 	}
-	wantStatus(t, hr.send("0821234567", "203.0.113.1"), 429)
-}
-
-func TestIPLimit(t *testing.T) {
-	hr := newHarness(t, func(c *Config) { c.LimitIP1h = 10 })
-	for i := 0; i < 10; i++ {
-		wantStatus(t, hr.send(fmt.Sprintf("08212345%02d", i), "203.0.113.7"), 200)
-	}
-	wantStatus(t, hr.send("0829999999", "203.0.113.7"), 429)
-	wantStatus(t, hr.send("0829999999", "203.0.113.8"), 200)
+	wantStatus(t, hr.send("0821234567"), 429)
 }
 
 func TestGlobalLimit(t *testing.T) {
 	hr := newHarness(t, func(c *Config) { c.LimitGlobal1h = 5 })
 	for i := 0; i < 5; i++ {
-		wantStatus(t, hr.send(fmt.Sprintf("08212345%02d", i), fmt.Sprintf("203.0.113.%d", i+1)), 200)
+		wantStatus(t, hr.send(fmt.Sprintf("08212345%02d", i)), 200)
 	}
-	wantStatus(t, hr.send("0829999999", "203.0.113.99"), 429)
+	wantStatus(t, hr.send("0829999999"), 429)
 }
 
 func TestRefusedRequestRecordsNothing(t *testing.T) {
 	hr := newHarness(t, func(c *Config) { c.LimitGlobal1h = 4 })
 	// exhaust the phone limit: 3 sends count 3 globally
 	for i := 0; i < 3; i++ {
-		wantStatus(t, hr.send("0821234567", "203.0.113.1"), 200)
+		wantStatus(t, hr.send("0821234567"), 200)
 	}
-	// ten refused attempts on the phone limit must not eat the global or IP budget
+	// ten refused attempts on the phone limit must not eat the global budget
 	for i := 0; i < 10; i++ {
-		wantStatus(t, hr.send("0821234567", "203.0.113.2"), 429)
+		wantStatus(t, hr.send("0821234567"), 429)
 	}
-	wantStatus(t, hr.send("0820000001", "203.0.113.2"), 200) // 4th global
-	wantStatus(t, hr.send("0820000002", "203.0.113.2"), 429) // global exhausted
+	wantStatus(t, hr.send("0820000001"), 200) // 4th global
+	wantStatus(t, hr.send("0820000002"), 429) // global exhausted
 }
 
 func TestSenderFailure(t *testing.T) {
 	hr := newHarness(t, nil)
 	hr.sender.err = errors.New("bridge down")
-	rec := hr.send("0821234567", "203.0.113.7")
+	rec := hr.send("0821234567")
 	wantError(t, rec, 502, "send_failed")
 	if hr.sender.count() != 1 {
 		t.Fatalf("calls %d", hr.sender.count())
 	}
 	// the failed attempt counted: two more sends reach 3, the fourth is limited
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 502, "send_failed")
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 502, "send_failed")
-	wantStatus(t, hr.send("0821234567", "203.0.113.7"), 429)
+	wantError(t, hr.send("0821234567"), 502, "send_failed")
+	wantError(t, hr.send("0821234567"), 502, "send_failed")
+	wantStatus(t, hr.send("0821234567"), 429)
 }
 
 func TestSenderFailureStoresNoCode(t *testing.T) {
 	hr := newHarness(t, nil)
 	hr.sender.err = errors.New("bridge down")
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 502, "send_failed")
+	wantError(t, hr.send("0821234567"), 502, "send_failed")
 	st := hr.h.(*server).store
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -349,7 +359,7 @@ func TestServerVerifyUnknownID(t *testing.T) {
 
 func TestVerifyOverlongCodeDoesNotBurnAttempts(t *testing.T) {
 	hr := newHarness(t, nil)
-	rec := hr.send("0821234567", "203.0.113.7")
+	rec := hr.send("0821234567")
 	id := decode(t, rec)["request_id"].(string)
 	code := regexp.MustCompile(`\d{6}`).FindString(hr.sender.calls[0].message)
 	for i := 0; i < 10; i++ {
@@ -399,7 +409,7 @@ func TestHangingBridgeGives502AndCounts(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	h := NewServer(testConfig(), NewBridge(stub.URL, 200*time.Millisecond), func() time.Time { return now })
 	do := func(n int) *httptest.ResponseRecorder {
-		body := []byte(`{"phone":"0821234567","client_ip":"203.0.113.7"}`)
+		body := []byte(`{"phone":"0821234567"}`)
 		ts, nonce := fmt.Sprint(now.Unix()), fmt.Sprintf("hang%012d", n)
 		req := httptest.NewRequest("POST", "/v1/otp/send", bytes.NewReader(body))
 		req.Header.Set("X-Timestamp", ts)
@@ -432,7 +442,7 @@ func TestEveryRequestLogsExactlyOneLine(t *testing.T) {
 	hr := newHarness(t, nil)
 	hr.do("GET", "/healthz", nil, false)
 	hr.do("POST", "/nope", []byte(`{}`), true)
-	hr.send("0821234567", "203.0.113.7")
+	hr.send("0821234567")
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 3 {
 		t.Fatalf("want 3 lines, got %d: %q", len(lines), buf.String())
@@ -460,27 +470,19 @@ func TestLogLineCannotBeForgedThroughPath(t *testing.T) {
 
 func TestRetryAfterIsTheLargestRefusingWait(t *testing.T) {
 	hr := newHarness(t, func(c *Config) { c.LimitPhone15m = 1; c.LimitPhone24h = 1 })
-	wantStatus(t, hr.send("0821234567", "203.0.113.1"), 200)
+	wantStatus(t, hr.send("0821234567"), 200)
 	hr.now = hr.now.Add(time.Minute)
-	rec := hr.send("0821234567", "203.0.113.1")
+	rec := hr.send("0821234567")
 	wantStatus(t, rec, 429)
 	if ra := decode(t, rec)["retry_after"]; ra != float64(24*3600-60) {
 		t.Fatalf("retry_after %v, want the 24h wait %d", ra, 24*3600-60)
 	}
 }
 
-func TestIPv6LimitIsPerSlash64(t *testing.T) {
-	hr := newHarness(t, func(c *Config) { c.LimitIP1h = 2 })
-	wantStatus(t, hr.send("0820000001", "2001:db8:1:2::1"), 200)
-	wantStatus(t, hr.send("0820000002", "2001:db8:1:2:ffff::9"), 200)
-	wantStatus(t, hr.send("0820000003", "2001:db8:1:2:1234::5"), 429) // same /64
-	wantStatus(t, hr.send("0820000003", "2001:db8:1:3::1"), 200)      // different /64
-}
-
 func TestNotOnWhatsAppIsRefusedWithoutSendOrCode(t *testing.T) {
 	hr := newHarness(t, nil)
 	hr.sender.notOnWA = true
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 400, "not_on_whatsapp")
+	wantError(t, hr.send("0821234567"), 400, "not_on_whatsapp")
 	if hr.sender.count() != 0 {
 		t.Fatalf("send called %d times for a number not on WhatsApp", hr.sender.count())
 	}
@@ -492,46 +494,34 @@ func TestNotOnWhatsAppIsRefusedWithoutSendOrCode(t *testing.T) {
 	}
 }
 
-func TestNotOnWhatsAppLeavesPhoneAndIPLimitsUntouched(t *testing.T) {
+func TestNotOnWhatsAppLeavesPhoneLimitUntouched(t *testing.T) {
 	hr := newHarness(t, nil)
 	hr.sender.notOnWA = true
-	// More refusals than the phone limit (3) and the same IP.
+	// More refusals than the phone limit (3).
 	for i := 0; i < 4; i++ {
-		wantError(t, hr.send("0821234567", "203.0.113.7"), 400, "not_on_whatsapp")
+		wantError(t, hr.send("0821234567"), 400, "not_on_whatsapp")
 	}
 	hr.sender.notOnWA = false
 	// All three real sends for that phone must still work, then the limit applies.
 	for i := 0; i < 3; i++ {
-		wantStatus(t, hr.send("0821234567", "203.0.113.7"), 200)
+		wantStatus(t, hr.send("0821234567"), 200)
 	}
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 429, "rate_limited")
-}
-
-func TestNotOnWhatsAppLeavesIPLimitUntouched(t *testing.T) {
-	hr := newHarness(t, func(c *Config) { c.LimitIP1h = 2 })
-	hr.sender.notOnWA = true
-	for _, p := range []string{"0821111111", "0822222222", "0823333333"} {
-		wantError(t, hr.send(p, "203.0.113.7"), 400, "not_on_whatsapp")
-	}
-	hr.sender.notOnWA = false
-	wantStatus(t, hr.send("0824444444", "203.0.113.7"), 200)
-	wantStatus(t, hr.send("0825555555", "203.0.113.7"), 200)
-	wantError(t, hr.send("0826666666", "203.0.113.7"), 429, "rate_limited")
+	wantError(t, hr.send("0821234567"), 429, "rate_limited")
 }
 
 func TestNotOnWhatsAppSharedBucketRefusesWhenFull(t *testing.T) {
-	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1h = 2 })
+	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1m = 2 })
 	hr.sender.notOnWA = true
-	wantError(t, hr.send("0821111111", "203.0.113.7"), 400, "not_on_whatsapp")
-	wantError(t, hr.send("0822222222", "203.0.113.8"), 400, "not_on_whatsapp")
-	rec := hr.send("0823333333", "203.0.113.9")
+	wantError(t, hr.send("0821111111"), 400, "not_on_whatsapp")
+	wantError(t, hr.send("0822222222"), 400, "not_on_whatsapp")
+	rec := hr.send("0823333333")
 	wantError(t, rec, 429, "rate_limited")
 	if ra, _ := decode(t, rec)["retry_after"].(float64); ra <= 0 {
 		t.Fatalf("retry_after %v, want > 0", ra)
 	}
 	// A number that is on WhatsApp is not affected by the full bucket.
 	hr.sender.notOnWA = false
-	rec = hr.send("0824444444", "203.0.113.10")
+	rec = hr.send("0824444444")
 	wantStatus(t, rec, 200)
 	if hr.sender.count() != 1 {
 		t.Fatalf("send called %d times, want 1", hr.sender.count())
@@ -539,65 +529,65 @@ func TestNotOnWhatsAppSharedBucketRefusesWhenFull(t *testing.T) {
 }
 
 func TestNotOnWhatsAppDoesNotUseTheGlobalSendLimit(t *testing.T) {
-	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1h = 3; c.LimitGlobal1h = 2 })
+	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1m = 3; c.LimitGlobal1h = 2 })
 	hr.sender.notOnWA = true
 	for _, p := range []string{"0821111111", "0822222222", "0823333333"} {
-		wantError(t, hr.send(p, "203.0.113.7"), 400, "not_on_whatsapp")
+		wantError(t, hr.send(p), 400, "not_on_whatsapp")
 	}
 	hr.sender.notOnWA = false
-	wantStatus(t, hr.send("0824444444", "203.0.113.8"), 200)
-	wantStatus(t, hr.send("0825555555", "203.0.113.9"), 200)
-	wantError(t, hr.send("0826666666", "203.0.113.10"), 429, "rate_limited")
+	wantStatus(t, hr.send("0824444444"), 200)
+	wantStatus(t, hr.send("0825555555"), 200)
+	wantError(t, hr.send("0826666666"), 429, "rate_limited")
 }
 
 func TestFullNotOnWhatsAppBucketRecordsNothing(t *testing.T) {
-	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1h = 1 })
+	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1m = 1 })
 	hr.sender.notOnWA = true
-	wantError(t, hr.send("0821111111", "203.0.113.7"), 400, "not_on_whatsapp")
-	// A refusal half an hour later must not be recorded: if it were, the
-	// window would end 30 min after the first hit leaves.
-	hr.now = hr.now.Add(30 * time.Minute)
-	rec := hr.send("0822222222", "203.0.113.7")
+	wantError(t, hr.send("0821111111"), 400, "not_on_whatsapp")
+	// A refusal half a minute later must not be recorded: if it were, the
+	// window would end 30 s after the first hit leaves.
+	hr.now = hr.now.Add(30 * time.Second)
+	rec := hr.send("0822222222")
 	wantError(t, rec, 429, "rate_limited")
-	if ra, _ := decode(t, rec)["retry_after"].(float64); ra != 1800 {
-		t.Fatalf("retry_after %v, want 1800", ra)
+	if ra, _ := decode(t, rec)["retry_after"].(float64); ra != 30 {
+		t.Fatalf("retry_after %v, want 30", ra)
 	}
-	hr.now = hr.now.Add(30 * time.Minute) // one hour after the first hit
-	wantError(t, hr.send("0822222222", "203.0.113.7"), 400, "not_on_whatsapp")
+	hr.now = hr.now.Add(30 * time.Second) // one minute after the first hit
+	wantError(t, hr.send("0822222222"), 400, "not_on_whatsapp")
 }
 
 func TestNotOnWhatsAppBucketWindowSlides(t *testing.T) {
-	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1h = 2 })
+	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1m = 2 })
 	hr.sender.notOnWA = true
-	wantError(t, hr.send("0821111111", "203.0.113.7"), 400, "not_on_whatsapp")
-	wantError(t, hr.send("0822222222", "203.0.113.7"), 400, "not_on_whatsapp")
-	wantError(t, hr.send("0823333333", "203.0.113.7"), 429, "rate_limited")
-	hr.now = hr.now.Add(time.Hour)
-	wantError(t, hr.send("0823333333", "203.0.113.7"), 400, "not_on_whatsapp")
+	wantError(t, hr.send("0821111111"), 400, "not_on_whatsapp")
+	wantError(t, hr.send("0822222222"), 400, "not_on_whatsapp")
+	wantError(t, hr.send("0823333333"), 429, "rate_limited")
+	hr.now = hr.now.Add(time.Minute)
+	wantError(t, hr.send("0823333333"), 400, "not_on_whatsapp")
 }
 
 func TestLookupFailureGives502AndOnlyCountsGlobally(t *testing.T) {
 	hr := newHarness(t, func(c *Config) { c.LimitGlobal1h = 4 })
 	hr.sender.checkErr = errors.New("bridge down")
 	for i := 0; i < 3; i++ {
-		wantError(t, hr.send("0821234567", "203.0.113.7"), 502, "send_failed")
+		wantError(t, hr.send("0821234567"), 502, "send_failed")
 	}
 	if hr.sender.count() != 0 {
 		t.Fatalf("send called %d times after a failed lookup", hr.sender.count())
 	}
 	hr.sender.checkErr = nil
 	// Phone limit (3) untouched, global used 3 of 4: one real send fits, then global refuses.
-	wantStatus(t, hr.send("0821234567", "203.0.113.7"), 200)
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 429, "rate_limited")
+	wantStatus(t, hr.send("0821234567"), 200)
+	wantError(t, hr.send("0821234567"), 429, "rate_limited")
 }
 
 func TestRefusedByLimitDoesNotLookUp(t *testing.T) {
 	hr := newHarness(t, nil)
 	for i := 0; i < 3; i++ {
-		wantStatus(t, hr.send("0821234567", "203.0.113.7"), 200)
+		wantStatus(t, hr.send("0821234567"), 200)
 	}
 	before := hr.sender.checks
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 429, "rate_limited")
+	wantError(t, hr.send("0821234567"), 429, "rate_limited")
 	if hr.sender.checks != before {
 		t.Fatalf("lookup ran for a rate limited request")
 	}
@@ -606,7 +596,7 @@ func TestRefusedByLimitDoesNotLookUp(t *testing.T) {
 func TestLookupFailureStoresNoCode(t *testing.T) {
 	hr := newHarness(t, nil)
 	hr.sender.checkErr = errors.New("bridge down")
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 502, "send_failed")
+	wantError(t, hr.send("0821234567"), 502, "send_failed")
 	st := hr.h.(*server).store
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -631,7 +621,7 @@ func TestSlowLookupGives502WithinTheLookupTimeout(t *testing.T) {
 	}
 	hr.sender.checkErr = errors.New("timed out")
 	start := time.Now()
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 502, "send_failed")
+	wantError(t, hr.send("0821234567"), 502, "send_failed")
 	if el := time.Since(start); el > time.Second {
 		t.Fatalf("took %v", el)
 	}
@@ -653,8 +643,7 @@ func TestConcurrentSendsCannotPassTheLimitDuringTheLookup(t *testing.T) {
 	codes := make(chan int, n)
 	for i := 0; i < n; i++ {
 		go func(i int) {
-			// distinct IPs so only the phone limit can refuse
-			codes <- hr.sendConcurrent("0821234567", fmt.Sprintf("203.0.113.%d", i+1), i).Code
+			codes <- hr.sendConcurrent("0821234567", i).Code
 		}(i)
 	}
 	inLookup.Wait() // every request passed the first check and is inside the lookup
@@ -688,7 +677,7 @@ func TestLimitsRecordAtTheTimeAfterTheLookup(t *testing.T) {
 			hr.now = t0.Add(10 * time.Minute) // the lookup was slow
 		}
 	}
-	wantStatus(t, hr.send("0821234567", "203.0.113.7"), 200)
+	wantStatus(t, hr.send("0821234567"), 200)
 	hr.now = t0.Add(16 * time.Minute) // 16 min after the request began, 6 after the lookup ended
-	wantError(t, hr.send("0821234567", "203.0.113.7"), 429, "rate_limited")
+	wantError(t, hr.send("0821234567"), 429, "rate_limited")
 }
