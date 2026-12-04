@@ -11,9 +11,11 @@ import (
 	"time"
 )
 
-// Sender delivers a text message to a WhatsApp recipient (digits only).
+// Sender delivers a text message to a WhatsApp recipient (digits only) and
+// looks up whether a number has WhatsApp.
 type Sender interface {
 	Send(ctx context.Context, recipient, message string) error
+	Check(ctx context.Context, phone string) (onWhatsApp bool, err error)
 }
 
 // Bridge talks to the whatsapp-bridge REST API.
@@ -64,4 +66,39 @@ func (b *Bridge) Send(ctx context.Context, recipient, message string) error {
 		return fmt.Errorf("bridge status %d: %s", resp.StatusCode, out.Message)
 	}
 	return nil
+}
+
+type bridgeCheckResponse struct {
+	OnWhatsApp *bool  `json:"on_whatsapp"`
+	Error      string `json:"error"`
+}
+
+// Check asks /api/check-number whether phone (digits only) is on WhatsApp.
+func (b *Bridge) Check(ctx context.Context, phone string) (bool, error) {
+	body, err := json.Marshal(map[string]string{"phone": phone})
+	if err != nil {
+		return false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.baseURL+"/api/check-number", bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := b.client.Do(req)
+	if err != nil {
+		return false, fmt.Errorf("bridge request: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return false, fmt.Errorf("bridge response: %w", err)
+	}
+	var out bridgeCheckResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return false, fmt.Errorf("bridge status %d: unreadable reply", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK || out.OnWhatsApp == nil {
+		return false, fmt.Errorf("bridge status %d: %s", resp.StatusCode, out.Error)
+	}
+	return *out.OnWhatsApp, nil
 }

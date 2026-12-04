@@ -11,7 +11,10 @@ it came from (fetched 2026-12-04). Anything the docs did not confirm says
 ## What it does
 
 - `POST /v1/otp/send` with `{"phone": "...", "client_ip": "..."}`. Returns
-  `{"request_id": "..."}`. The code goes to the phone by WhatsApp.
+  `{"request_id": "..."}`. The code goes to the phone by WhatsApp. Before
+  sending, it asks the bridge (`POST /api/check-number` with `{"phone":"<digits>"}`,
+  answers `{"on_whatsapp":true|false}`) whether the number is on WhatsApp, so the
+  bridge must be updated before this gateway is.
 - `POST /v1/otp/verify` with `{"request_id": "...", "code": "..."}`. Returns
   `{"valid": true|false}`. An unknown, expired or used `request_id` gives
   `{"valid":false}` (never 404).
@@ -20,7 +23,11 @@ it came from (fetched 2026-12-04). Anything the docs did not confirm says
 Error codes (JSON `{"error": "<code>"}`): `unauthorized` 401, `invalid_request`
 400, `invalid_phone` 400, `rate_limited` 429 (with `retry_after` seconds),
 `request_too_large` 413 (body over 4096 bytes), `method_not_allowed` 405,
-`send_failed` 502 (bridge down or slow), `internal_error` 500.
+`send_failed` 502 (bridge down or slow), `not_on_whatsapp` 400 (the number has
+no WhatsApp; nothing is sent), `internal_error` 500.
+
+A `not_on_whatsapp` reply, and a failed lookup (`send_failed`), only use up the
+global hourly limit. They do not count against the per-phone or per-IP limits.
 
 A new send for the same phone makes the older `request_id` stop working. A
 code lives 5 minutes (`OTP_TTL`), is killed after 5 wrong tries, and is deleted
@@ -261,8 +268,9 @@ if (isset($_POST['phone'])) {
         $_SESSION['otp_phone'] = $_POST['phone'];
         // show the "enter your code" form
     } else {
-        // $res['error'] is one of: invalid_phone, rate_limited (see
-        // $res['retry_after'] seconds), send_failed, unauthorized,
+        // $res['error'] is one of: invalid_phone, not_on_whatsapp (tell the
+        // visitor to check the number: it is not on WhatsApp), rate_limited
+        // (see $res['retry_after'] seconds), send_failed, unauthorized,
         // invalid_request, request_too_large, internal_error, unavailable
     }
 } elseif (isset($_POST['code'], $_SESSION['otp_request_id'], $_SESSION['otp_phone'])) {
@@ -299,6 +307,10 @@ Expect `HTTP/1.1 200` and `{"request_id":"..."}`, and the code arrives on the
 phone. The signature recipe was checked against the shared test vector
 (secret `test-secret-0123456789abcdef0123456789`, ts `1700000000`, nonce
 `n0nce123`): it gives `7e88a2ae70799e4eeb9b99b511751f30677680b0ab269581d3aee3a03b44d1ea`.
+
+Number not on WhatsApp: run the same command with a number that has no
+WhatsApp (use a number you know is not registered). Expect `HTTP/1.1 400` and
+`{"error":"not_on_whatsapp"}`, and no message sent.
 
 The secret is on the `openssl` command line, so any other user logged in to
 cnwa could read it with `ps` while the command runs. Use this only while you

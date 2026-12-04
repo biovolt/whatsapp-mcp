@@ -92,3 +92,70 @@ func TestBridgeDown(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestBridgeCheckRequestShapeAndResult(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		var calls int
+		var gotMethod, gotPath, gotCT string
+		var gotBody map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			gotMethod, gotPath, gotCT = r.Method, r.URL.Path, r.Header.Get("Content-Type")
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &gotBody)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(map[bool]string{true: `{"on_whatsapp":true}`, false: `{"on_whatsapp":false}`}[on]))
+		}))
+		got, err := NewBridge(srv.URL, 2*time.Second).Check(context.Background(), "27821234567")
+		srv.Close()
+		if err != nil || got != on {
+			t.Fatalf("Check = %v, %v; want %v", got, err, on)
+		}
+		if calls != 1 || gotMethod != http.MethodPost || gotPath != "/api/check-number" || gotCT != "application/json" {
+			t.Fatalf("calls=%d method=%s path=%s ct=%s", calls, gotMethod, gotPath, gotCT)
+		}
+		if len(gotBody) != 1 || gotBody["phone"] != "27821234567" {
+			t.Fatalf("body %v", gotBody)
+		}
+	}
+}
+
+func TestBridgeCheckFailure(t *testing.T) {
+	cases := map[string]http.HandlerFunc{
+		"502 lookup_failed": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(502)
+			_, _ = w.Write([]byte(`{"error":"lookup_failed"}`))
+		},
+		"503 not_connected": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(503)
+			_, _ = w.Write([]byte(`{"error":"not_connected"}`))
+		},
+		"200 not json": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`ok`))
+		},
+		"200 missing field": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{}`))
+		},
+		"404 old bridge": func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		},
+	}
+	for name, h := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			if on, err := NewBridge(srv.URL, 2*time.Second).Check(context.Background(), "27821234567"); err == nil || on {
+				t.Fatalf("Check = %v, %v; want false and an error", on, err)
+			}
+		})
+	}
+}
+
+func TestBridgeCheckDown(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	if _, err := NewBridge(url, time.Second).Check(context.Background(), "27821234567"); err == nil {
+		t.Fatal("expected error")
+	}
+}

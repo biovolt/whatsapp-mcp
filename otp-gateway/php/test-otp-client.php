@@ -68,7 +68,7 @@ foreach ($refused as $name => $override) {
 
 // Positive control: a good config must reach a local listener with a correct signed request.
 // The listener is a child php process that serves one request and saves it to a file.
-function serve_one($reply, $out)
+function serve_one($reply, $out, $status = 200)
 {
     $code = '$s = stream_socket_server("tcp://127.0.0.1:0"); '
         . 'fwrite(STDOUT, substr(strrchr(stream_socket_get_name($s, false), ":"), 1) . "\n"); fflush(STDOUT); '
@@ -77,8 +77,8 @@ function serve_one($reply, $out)
         . 'list($h, $b) = explode("\r\n\r\n", $raw, 2); preg_match("/Content-Length: *(\d+)/i", $h, $m); '
         . 'while (strlen($b) < (int) $m[1]) { $b .= fread($c, 8192); } '
         . 'file_put_contents($argv[1], $h . "\r\n\r\n" . $b); '
-        . 'fwrite($c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . strlen($argv[2]) . "\r\nConnection: close\r\n\r\n" . $argv[2]);';
-    $proc = proc_open([PHP_BINARY, '-r', $code, $out, $reply], [1 => ['pipe', 'w']], $pipes);
+        . 'fwrite($c, "HTTP/1.1 " . $argv[3] . " X\r\nContent-Type: application/json\r\nContent-Length: " . strlen($argv[2]) . "\r\nConnection: close\r\n\r\n" . $argv[2]);';
+    $proc = proc_open([PHP_BINARY, '-r', $code, $out, $reply, (string) $status], [1 => ['pipe', 'w']], $pipes);
     $port = (int) trim(fgets($pipes[1]));
     return [$proc, $port];
 }
@@ -125,6 +125,15 @@ foreach ($cases as $name => $case) {
     }
     check("good config sends one signed request and uses the reply: $name", $ok && $result_ok);
 }
+
+// A gateway 400 not_on_whatsapp reaches the form unchanged.
+$out = sys_get_temp_dir() . '/otp-test-request-' . getmypid() . '-notwa.txt';
+list($proc, $port) = serve_one('{"error":"not_on_whatsapp"}', $out, 400);
+write_config($cfg, array_merge($good_real, ['base_url' => 'http://127.0.0.1:' . $port]));
+$r = otp_send('0821234567');
+proc_close($proc);
+@unlink($out);
+check('otp_send passes a 400 not_on_whatsapp through', $r === ['ok' => false, 'error' => 'not_on_whatsapp']);
 
 // A config file that does not return an array is unusable: no fatal error, nothing sent.
 $srv = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);

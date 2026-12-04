@@ -22,9 +22,19 @@ const testSecret = "test-secret-0123456789abcdef0123456789"
 type sent struct{ recipient, message string }
 
 type fakeSender struct {
-	mu    sync.Mutex
-	calls []sent
-	err   error
+	mu       sync.Mutex
+	calls    []sent
+	err      error
+	notOnWA  bool  // Check reports the number is not on WhatsApp
+	checkErr error // Check fails
+	checks   int
+}
+
+func (f *fakeSender) Check(ctx context.Context, phone string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checks++
+	return !f.notOnWA, f.checkErr
 }
 
 func (f *fakeSender) Send(ctx context.Context, recipient, message string) error {
@@ -355,6 +365,10 @@ func TestUnknownPath(t *testing.T) {
 func TestHangingBridgeGives502AndCounts(t *testing.T) {
 	done := make(chan struct{})
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/check-number" { // the lookup answers; only the send hangs
+			_, _ = w.Write([]byte(`{"on_whatsapp":true}`))
+			return
+		}
 		select {
 		case <-done:
 		case <-time.After(5 * time.Second):
@@ -442,4 +456,93 @@ func TestIPv6LimitIsPerSlash64(t *testing.T) {
 	wantStatus(t, hr.send("0820000002", "2001:db8:1:2:ffff::9"), 200)
 	wantStatus(t, hr.send("0820000003", "2001:db8:1:2:1234::5"), 429) // same /64
 	wantStatus(t, hr.send("0820000003", "2001:db8:1:3::1"), 200)      // different /64
+}
+
+func TestNotOnWhatsAppIsRefusedWithoutSendOrCode(t *testing.T) {
+	hr := newHarness(t, nil)
+	hr.sender.notOnWA = true
+	wantError(t, hr.send("0821234567", "203.0.113.7"), 400, "not_on_whatsapp")
+	if hr.sender.count() != 0 {
+		t.Fatalf("send called %d times for a number not on WhatsApp", hr.sender.count())
+	}
+	st := hr.h.(*server).store
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.entries) != 0 || len(st.byPhone) != 0 {
+		t.Fatalf("refusal left a pending code: %d entries", len(st.entries))
+	}
+}
+
+func TestNotOnWhatsAppLeavesPhoneAndIPLimitsUntouched(t *testing.T) {
+	hr := newHarness(t, nil)
+	hr.sender.notOnWA = true
+	// More refusals than the phone limit (3) and the same IP.
+	for i := 0; i < 4; i++ {
+		wantError(t, hr.send("0821234567", "203.0.113.7"), 400, "not_on_whatsapp")
+	}
+	hr.sender.notOnWA = false
+	// All three real sends for that phone must still work, then the limit applies.
+	for i := 0; i < 3; i++ {
+		wantStatus(t, hr.send("0821234567", "203.0.113.7"), 200)
+	}
+	wantError(t, hr.send("0821234567", "203.0.113.7"), 429, "rate_limited")
+}
+
+func TestNotOnWhatsAppLeavesIPLimitUntouched(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitIP1h = 2 })
+	hr.sender.notOnWA = true
+	for _, p := range []string{"0821111111", "0822222222", "0823333333"} {
+		wantError(t, hr.send(p, "203.0.113.7"), 400, "not_on_whatsapp")
+	}
+	hr.sender.notOnWA = false
+	wantStatus(t, hr.send("0824444444", "203.0.113.7"), 200)
+	wantStatus(t, hr.send("0825555555", "203.0.113.7"), 200)
+	wantError(t, hr.send("0826666666", "203.0.113.7"), 429, "rate_limited")
+}
+
+func TestNotOnWhatsAppCountsAgainstGlobalLimit(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitGlobal1h = 2 })
+	hr.sender.notOnWA = true
+	wantError(t, hr.send("0821111111", "203.0.113.7"), 400, "not_on_whatsapp")
+	wantError(t, hr.send("0822222222", "203.0.113.8"), 400, "not_on_whatsapp")
+	wantError(t, hr.send("0823333333", "203.0.113.9"), 429, "rate_limited")
+}
+
+func TestLookupFailureGives502AndOnlyCountsGlobally(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitGlobal1h = 4 })
+	hr.sender.checkErr = errors.New("bridge down")
+	for i := 0; i < 3; i++ {
+		wantError(t, hr.send("0821234567", "203.0.113.7"), 502, "send_failed")
+	}
+	if hr.sender.count() != 0 {
+		t.Fatalf("send called %d times after a failed lookup", hr.sender.count())
+	}
+	hr.sender.checkErr = nil
+	// Phone limit (3) untouched, global used 3 of 4: one real send fits, then global refuses.
+	wantStatus(t, hr.send("0821234567", "203.0.113.7"), 200)
+	wantError(t, hr.send("0821234567", "203.0.113.7"), 429, "rate_limited")
+}
+
+func TestRefusedByLimitDoesNotLookUp(t *testing.T) {
+	hr := newHarness(t, nil)
+	for i := 0; i < 3; i++ {
+		wantStatus(t, hr.send("0821234567", "203.0.113.7"), 200)
+	}
+	before := hr.sender.checks
+	wantError(t, hr.send("0821234567", "203.0.113.7"), 429, "rate_limited")
+	if hr.sender.checks != before {
+		t.Fatalf("lookup ran for a rate limited request")
+	}
+}
+
+func TestLookupFailureStoresNoCode(t *testing.T) {
+	hr := newHarness(t, nil)
+	hr.sender.checkErr = errors.New("bridge down")
+	wantError(t, hr.send("0821234567", "203.0.113.7"), 502, "send_failed")
+	st := hr.h.(*server).store
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.entries) != 0 || len(st.byPhone) != 0 {
+		t.Fatalf("failed lookup left a pending code: %d entries", len(st.entries))
+	}
 }

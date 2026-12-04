@@ -128,10 +128,19 @@ func (s *server) post(h handlerFunc) http.HandlerFunc {
 	}
 }
 
-// admit checks all four limits and records on all of them only if every one
+// recordMode says what admit records once every limit allows.
+type recordMode int
+
+const (
+	recordNone   recordMode = iota // check only
+	recordGlobal                   // the global limit only (a lookup that sends nothing)
+	recordAll                      // all four limits (a message is sent)
+)
+
+// admit checks all four limits and records per mode only if every one
 // allows. A refusal returns the longest wait among the refusing limiters,
 // rounded up to whole seconds (minimum 1), and records nothing.
-func (s *server) admit(phone, ip string, now time.Time) (ok bool, retryAfter int) {
+func (s *server) admit(phone, ip string, now time.Time, mode recordMode) (ok bool, retryAfter int) {
 	s.limitMu.Lock()
 	defer s.limitMu.Unlock()
 	checks := []struct {
@@ -154,8 +163,13 @@ func (s *server) admit(phone, ip string, now time.Time) (ok bool, retryAfter int
 	if refused {
 		return false, retryAfter
 	}
-	for _, c := range checks {
-		c.l.Record(c.key, now)
+	if mode == recordGlobal {
+		checks = checks[3:]
+	}
+	if mode != recordNone {
+		for _, c := range checks {
+			c.l.Record(c.key, now)
+		}
 	}
 	return true, 0
 }
@@ -168,6 +182,14 @@ func ipKey(addr netip.Addr) string {
 		return netip.PrefixFrom(addr, 64).Masked().String()
 	}
 	return addr.String()
+}
+
+func rateLimited(phone string, retryAfter int) outcome {
+	return outcome{
+		status: http.StatusTooManyRequests,
+		body:   map[string]any{"error": "rate_limited", "retry_after": retryAfter},
+		phone:  phone, reason: "rate limited",
+	}
 }
 
 func (s *server) handleSend(ctx context.Context, body []byte, now time.Time) outcome {
@@ -186,12 +208,25 @@ func (s *server) handleSend(ctx context.Context, body []byte, now time.Time) out
 	if err != nil {
 		return fail(http.StatusBadRequest, "invalid_phone", err.Error(), "")
 	}
-	if ok, retry := s.admit(phone, ipKey(addr), now); !ok {
-		return outcome{
-			status: http.StatusTooManyRequests,
-			body:   map[string]any{"error": "rate_limited", "retry_after": retry},
-			phone:  phone, reason: "rate limited",
-		}
+	if ok, retry := s.admit(phone, ipKey(addr), now, recordNone); !ok {
+		return rateLimited(phone, retry)
+	}
+	// The lookup runs without limitMu (a network call), so admit again below
+	// to re-check and record atomically: another request may have used the
+	// limits in the meantime.
+	onWhatsApp, lookupErr := s.sender.Check(ctx, phone)
+	mode := recordAll
+	if lookupErr != nil || !onWhatsApp {
+		mode = recordGlobal
+	}
+	if ok, retry := s.admit(phone, ipKey(addr), now, mode); !ok {
+		return rateLimited(phone, retry)
+	}
+	if lookupErr != nil {
+		return fail(http.StatusBadGateway, "send_failed", "bridge lookup failed: "+lookupErr.Error(), phone)
+	}
+	if !onWhatsApp {
+		return fail(http.StatusBadRequest, "not_on_whatsapp", "number not on WhatsApp", phone)
 	}
 	id, code, err := s.store.Create(phone, now)
 	if err != nil {
