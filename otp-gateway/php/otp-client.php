@@ -10,11 +10,23 @@ function otp_sign($secret, $ts, $nonce, $method, $path, $body)
 
 function otp_config()
 {
-    static $cfg = null;
-    if ($cfg === null) {
-        $cfg = require OTP_CONFIG_PATH;
+    return require OTP_CONFIG_PATH;
+}
+
+// True only for a real config: https base_url (plain http only to 127.0.0.1 for
+// local tests) and secrets that are set and not the example placeholder.
+function otp_config_usable(array $cfg)
+{
+    foreach (['signing_secret', 'cf_client_secret'] as $key) {
+        if (!isset($cfg[$key]) || !is_string($cfg[$key]) || $cfg[$key] === '' || strpos($cfg[$key], 'REPLACE') !== false) {
+            return false;
+        }
     }
-    return $cfg;
+    if (!isset($cfg['base_url']) || !is_string($cfg['base_url'])) {
+        return false;
+    }
+    return preg_match('#^https://[^/]#', $cfg['base_url']) === 1
+        || preg_match('#^http://127\.0\.0\.1(:[0-9]+)?(/|$)#', $cfg['base_url']) === 1;
 }
 
 // POST a signed JSON body to the gateway. Returns [http_status, decoded_json_array],
@@ -22,6 +34,9 @@ function otp_config()
 function otp_post($path, array $payload)
 {
     $cfg = otp_config();
+    if (!otp_config_usable($cfg)) {
+        return null;
+    }
     $body = json_encode($payload);
     $ts = (string) time();
     $nonce = bin2hex(random_bytes(16));
