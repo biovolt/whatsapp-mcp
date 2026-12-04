@@ -1,0 +1,17 @@
+[Unit]
+Description=OTP gateway (WhatsApp one-time codes)
+After=whatsapp-bridge.service
+
+[Service]
+User=whatsapp
+EnvironmentFile=/etc/otp-gateway.env
+ExecStart=/opt/whatsapp/whatsapp-mcp/otp-gateway/otp-gateway
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

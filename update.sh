@@ -49,6 +49,13 @@ as_owner env CGO_ENABLED=1 "$GO" build -buildvcs=false -o whatsapp-bridge.new .
 mv whatsapp-bridge.new whatsapp-bridge
 cd ..
 
+has_otp=false
+if systemctl cat otp-gateway >/dev/null 2>&1; then
+  has_otp=true
+  echo "update: building otp-gateway"
+  (cd otp-gateway && as_owner env CGO_ENABLED=0 "$GO" build -buildvcs=false -o otp-gateway.new . && mv otp-gateway.new otp-gateway)
+fi
+
 has_mcp=false
 if systemctl cat "$MCP_SERVICE" >/dev/null 2>&1; then
   has_mcp=true
@@ -69,6 +76,24 @@ systemctl restart "$SERVICE"
 if $has_mcp; then
   echo "update: restarting $MCP_SERVICE"
   systemctl restart "$MCP_SERVICE"
+fi
+if $has_otp; then
+  echo "update: restarting otp-gateway"
+  systemctl restart otp-gateway
+  otp_ok=false
+  for _ in $(seq 1 10); do
+    if [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/healthz || true)" = 200 ]; then
+      otp_ok=true
+      break
+    fi
+    sleep 1
+  done
+  if ! $otp_ok; then
+    echo "update: FAILED, otp-gateway did not answer /healthz. Recent log:"
+    journalctl -u otp-gateway -n 30 --no-pager
+    exit 1
+  fi
+  echo "update: OK, otp-gateway is healthy"
 fi
 
 echo "update: waiting for the bridge to connect to WhatsApp"
