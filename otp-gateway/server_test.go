@@ -554,15 +554,16 @@ func TestFullNotOnWhatsAppBucketRecordsNothing(t *testing.T) {
 	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1h = 1 })
 	hr.sender.notOnWA = true
 	wantError(t, hr.send("0821111111", "203.0.113.7"), 400, "not_on_whatsapp")
+	// A refusal half an hour later must not be recorded: if it were, the
+	// window would end 30 min after the first hit leaves.
+	hr.now = hr.now.Add(30 * time.Minute)
 	rec := hr.send("0822222222", "203.0.113.7")
 	wantError(t, rec, 429, "rate_limited")
-	first := decode(t, rec)["retry_after"].(float64)
-	// Refused attempts must not push the window: after the first hit leaves, it accepts again.
-	hr.now = hr.now.Add(time.Hour)
-	wantError(t, hr.send("0822222222", "203.0.113.7"), 400, "not_on_whatsapp")
-	if first < 3599 || first > 3600 {
-		t.Fatalf("retry_after %v, want about an hour", first)
+	if ra, _ := decode(t, rec)["retry_after"].(float64); ra != 1800 {
+		t.Fatalf("retry_after %v, want 1800", ra)
 	}
+	hr.now = hr.now.Add(30 * time.Minute) // one hour after the first hit
+	wantError(t, hr.send("0822222222", "203.0.113.7"), 400, "not_on_whatsapp")
 }
 
 func TestNotOnWhatsAppBucketWindowSlides(t *testing.T) {

@@ -50,7 +50,7 @@ pending codes.
    `X-Signature`. The gateway refuses a bad signature, a timestamp more than
    300 s off, and a reused nonce, with `401 {"error":"unauthorized"}`.
 3. Limits: per phone 3 per 15 min and 10 per 24 h, per client IP 10 per hour (IPv6 counts per /64),
-   200 sends per hour overall, and 10 "not on WhatsApp" answers per hour overall (a separate budget). Phones must start with an allowed prefix (default 27).
+   200 sends per hour overall, and 10 "not on WhatsApp" answers per hour overall (a separate budget, `OTP_LIMIT_NOT_ON_WA_1H`, default 10). Phones must start with an allowed prefix (default 27).
 
 The gateway only listens on `127.0.0.1` (it refuses to start otherwise). The
 tunnel is the only way in.
