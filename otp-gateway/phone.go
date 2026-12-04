@@ -30,12 +30,15 @@ func NormalizePhone(raw, defaultCountry string, allowedPrefixes []string) (strin
 			d = defaultCountry + d[1:]
 		}
 	}
-	for _, p := range allowedPrefixes {
-		if !strings.HasPrefix(d, p) {
-			continue
+	p := ""
+	for _, c := range allowedPrefixes {
+		if strings.HasPrefix(d, c) && len(c) > len(p) { // longest allowed prefix wins
+			p = c
 		}
-		d = p + strings.TrimPrefix(d[len(p):], "0") // drop the trunk zero, as in +27 (0)82
+	}
+	if p != "" {
 		if p == "27" {
+			d = p + strings.TrimPrefix(d[len(p):], "0") // drop the trunk zero, as in +27 (0)82
 			if len(d) != 11 {
 				return "", errors.New("South African numbers must be 11 digits with the country code")
 			}

@@ -31,3 +31,20 @@ func TestNormalizePhoneLengthForOtherPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizePhoneKeepsZeroAfterNonSouthAfricanPrefix(t *testing.T) {
+	got, err := NormalizePhone("+39 06 1234 5678", "27", []string{"39"})
+	if err != nil || got != "390612345678" {
+		t.Errorf("got %q, %v; want 390612345678", got, err)
+	}
+}
+
+func TestNormalizePhoneLongestAllowedPrefixWins(t *testing.T) {
+	prefixes := []string{"2", "27"}
+	if got, err := NormalizePhone("+27 82 123 45678", "27", prefixes); err == nil {
+		t.Errorf("12 digit 27 number accepted as %q; want rejection", got)
+	}
+	if got, err := NormalizePhone("+27 82 123 4567", "27", prefixes); err != nil || got != "27821234567" {
+		t.Errorf("got %q, %v; want 27821234567", got, err)
+	}
+}
