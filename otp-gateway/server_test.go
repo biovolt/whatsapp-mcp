@@ -68,7 +68,7 @@ func testConfig() Config {
 		Listen: "127.0.0.1:8090", SigningSecret: testSecret, BridgeURL: "http://127.0.0.1:8080",
 		MessageTemplate: "Your code is {code}. It expires soon.", DefaultCountry: "27",
 		AllowedPrefixes: []string{"27"}, TTL: 5 * time.Minute, MaxAttempts: 5,
-		LimitPhone15m: 3, LimitPhone24h: 10, LimitIP1h: 10, LimitGlobal1h: 200,
+		LimitPhone15m: 3, LimitPhone24h: 10, LimitIP1h: 10, LimitGlobal1h: 200, LimitNotOnWA1h: 10,
 	}
 }
 
@@ -519,12 +519,60 @@ func TestNotOnWhatsAppLeavesIPLimitUntouched(t *testing.T) {
 	wantError(t, hr.send("0826666666", "203.0.113.7"), 429, "rate_limited")
 }
 
-func TestNotOnWhatsAppCountsAgainstGlobalLimit(t *testing.T) {
-	hr := newHarness(t, func(c *Config) { c.LimitGlobal1h = 2 })
+func TestNotOnWhatsAppSharedBucketRefusesWhenFull(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1h = 2 })
 	hr.sender.notOnWA = true
 	wantError(t, hr.send("0821111111", "203.0.113.7"), 400, "not_on_whatsapp")
 	wantError(t, hr.send("0822222222", "203.0.113.8"), 400, "not_on_whatsapp")
-	wantError(t, hr.send("0823333333", "203.0.113.9"), 429, "rate_limited")
+	rec := hr.send("0823333333", "203.0.113.9")
+	wantError(t, rec, 429, "rate_limited")
+	if ra, _ := decode(t, rec)["retry_after"].(float64); ra <= 0 {
+		t.Fatalf("retry_after %v, want > 0", ra)
+	}
+	// A number that is on WhatsApp is not affected by the full bucket.
+	hr.sender.notOnWA = false
+	rec = hr.send("0824444444", "203.0.113.10")
+	wantStatus(t, rec, 200)
+	if hr.sender.count() != 1 {
+		t.Fatalf("send called %d times, want 1", hr.sender.count())
+	}
+}
+
+func TestNotOnWhatsAppDoesNotUseTheGlobalSendLimit(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1h = 3; c.LimitGlobal1h = 2 })
+	hr.sender.notOnWA = true
+	for _, p := range []string{"0821111111", "0822222222", "0823333333"} {
+		wantError(t, hr.send(p, "203.0.113.7"), 400, "not_on_whatsapp")
+	}
+	hr.sender.notOnWA = false
+	wantStatus(t, hr.send("0824444444", "203.0.113.8"), 200)
+	wantStatus(t, hr.send("0825555555", "203.0.113.9"), 200)
+	wantError(t, hr.send("0826666666", "203.0.113.10"), 429, "rate_limited")
+}
+
+func TestFullNotOnWhatsAppBucketRecordsNothing(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1h = 1 })
+	hr.sender.notOnWA = true
+	wantError(t, hr.send("0821111111", "203.0.113.7"), 400, "not_on_whatsapp")
+	rec := hr.send("0822222222", "203.0.113.7")
+	wantError(t, rec, 429, "rate_limited")
+	first := decode(t, rec)["retry_after"].(float64)
+	// Refused attempts must not push the window: after the first hit leaves, it accepts again.
+	hr.now = hr.now.Add(time.Hour)
+	wantError(t, hr.send("0822222222", "203.0.113.7"), 400, "not_on_whatsapp")
+	if first < 3599 || first > 3600 {
+		t.Fatalf("retry_after %v, want about an hour", first)
+	}
+}
+
+func TestNotOnWhatsAppBucketWindowSlides(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitNotOnWA1h = 2 })
+	hr.sender.notOnWA = true
+	wantError(t, hr.send("0821111111", "203.0.113.7"), 400, "not_on_whatsapp")
+	wantError(t, hr.send("0822222222", "203.0.113.7"), 400, "not_on_whatsapp")
+	wantError(t, hr.send("0823333333", "203.0.113.7"), 429, "rate_limited")
+	hr.now = hr.now.Add(time.Hour)
+	wantError(t, hr.send("0823333333", "203.0.113.7"), 400, "not_on_whatsapp")
 }
 
 func TestLookupFailureGives502AndOnlyCountsGlobally(t *testing.T) {

@@ -25,10 +25,17 @@ Error codes (JSON `{"error": "<code>"}`): `unauthorized` 401, `invalid_request`
 `request_too_large` 413 (body over 4096 bytes), `method_not_allowed` 405,
 `send_failed` 502 (bridge down or slow, or the WhatsApp lookup failed, including
 when WhatsApp leaves the number out of its reply), `not_on_whatsapp` 400 (the number has
-no WhatsApp; nothing is sent), `internal_error` 500.
+no WhatsApp; nothing is sent; at most 10 of these per hour in total, see below), `internal_error` 500.
 
-A `not_on_whatsapp` reply, and a failed lookup (`send_failed`), only use up the
-global hourly limit. They do not count against the per-phone or per-IP limits.
+A failed lookup (`send_failed`) only uses up the global hourly limit. It does not
+count against the per-phone or per-IP limits.
+
+A `not_on_whatsapp` reply has its own shared budget of 10 per hour
+(`OTP_LIMIT_NOT_ON_WA_1H`), counted over all visitors together. It does not use
+up the global send limit, the per-phone limits or the per-IP limit. When that
+budget is full, the reply is `rate_limited` 429 with `retry_after` seconds
+instead, and nothing is counted. Numbers that are on WhatsApp are never held
+back by this budget.
 
 A new send for the same phone makes the older `request_id` stop working. A
 code lives 5 minutes (`OTP_TTL`), is killed after 5 wrong tries, and is deleted
@@ -43,7 +50,7 @@ pending codes.
    `X-Signature`. The gateway refuses a bad signature, a timestamp more than
    300 s off, and a reused nonce, with `401 {"error":"unauthorized"}`.
 3. Limits: per phone 3 per 15 min and 10 per 24 h, per client IP 10 per hour (IPv6 counts per /64),
-   200 per hour overall. Phones must start with an allowed prefix (default 27).
+   200 sends per hour overall, and 10 "not on WhatsApp" answers per hour overall (a separate budget). Phones must start with an allowed prefix (default 27).
 
 The gateway only listens on `127.0.0.1` (it refuses to start otherwise). The
 tunnel is the only way in.
@@ -64,6 +71,7 @@ tunnel is the only way in.
 | `OTP_LIMIT_PHONE_24H` | `10` | positive integer |
 | `OTP_LIMIT_IP_1H` | `10` | positive integer |
 | `OTP_LIMIT_GLOBAL_1H` | `200` | positive integer |
+| `OTP_LIMIT_NOT_ON_WA_1H` | `10` | positive integer |
 
 ## Install on cnwa
 

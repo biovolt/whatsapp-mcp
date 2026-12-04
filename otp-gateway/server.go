@@ -28,11 +28,12 @@ type server struct {
 	store    *Store
 	mux      *http.ServeMux
 
-	limitMu  sync.Mutex // makes check-then-record across the four limiters atomic
+	limitMu  sync.Mutex // makes check-then-record across the limiters atomic
 	phone15m *Limiter
 	phone24h *Limiter
 	ip1h     *Limiter
 	global1h *Limiter
+	notOnWA  *Limiter // shared bucket for "not on WhatsApp" answers
 }
 
 // NewServer builds the gateway's HTTP handler.
@@ -47,6 +48,7 @@ func NewServer(cfg Config, sender Sender, clock func() time.Time) http.Handler {
 		phone24h: NewLimiter(cfg.LimitPhone24h, 24*time.Hour),
 		ip1h:     NewLimiter(cfg.LimitIP1h, time.Hour),
 		global1h: NewLimiter(cfg.LimitGlobal1h, time.Hour),
+		notOnWA:  NewLimiter(cfg.LimitNotOnWA1h, time.Hour),
 		mux:      http.NewServeMux(),
 	}
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +135,7 @@ type recordMode int
 
 const (
 	recordNone   recordMode = iota // check only
-	recordGlobal                   // the global limit only (a lookup that sends nothing)
+	recordGlobal                   // the global limit only (a failed lookup that sends nothing)
 	recordAll                      // all four limits (a message is sent)
 )
 
@@ -172,6 +174,23 @@ func (s *server) admit(phone, ip string, now time.Time, mode recordMode) (ok boo
 		}
 	}
 	return true, 0
+}
+
+// admitNotOnWA counts one "not on WhatsApp" answer in its own shared bucket
+// and records nothing else. A full bucket refuses with the wait rounded up to
+// whole seconds (minimum 1) and records nothing.
+func (s *server) admitNotOnWA(now time.Time) (ok bool, retryAfter int) {
+	s.limitMu.Lock()
+	defer s.limitMu.Unlock()
+	allowed, wait := s.notOnWA.Allow("all", now)
+	if allowed {
+		return true, 0
+	}
+	retryAfter = int((wait + time.Second - 1) / time.Second)
+	if retryAfter < 1 {
+		retryAfter = 1
+	}
+	return false, retryAfter
 }
 
 // ipKey is the per-IP limit key: one address for IPv4, the whole /64 for IPv6
@@ -222,8 +241,14 @@ func (s *server) handleSend(ctx context.Context, body []byte, now time.Time) out
 	onWhatsApp, lookupErr := s.sender.Check(lookupCtx, phone)
 	cancel()
 	now = s.clock()
+	if lookupErr == nil && !onWhatsApp {
+		if ok, retry := s.admitNotOnWA(now); !ok {
+			return rateLimited(phone, retry)
+		}
+		return fail(http.StatusBadRequest, "not_on_whatsapp", "number not on WhatsApp", phone)
+	}
 	mode := recordAll
-	if lookupErr != nil || !onWhatsApp {
+	if lookupErr != nil {
 		mode = recordGlobal
 	}
 	if ok, retry := s.admit(phone, ipKey(addr), now, mode); !ok {
@@ -231,9 +256,6 @@ func (s *server) handleSend(ctx context.Context, body []byte, now time.Time) out
 	}
 	if lookupErr != nil {
 		return fail(http.StatusBadGateway, "send_failed", "bridge lookup failed: "+lookupErr.Error(), phone)
-	}
-	if !onWhatsApp {
-		return fail(http.StatusBadRequest, "not_on_whatsapp", "number not on WhatsApp", phone)
 	}
 	id, code, err := s.store.Create(phone, now)
 	if err != nil {

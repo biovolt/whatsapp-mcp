@@ -13,6 +13,7 @@ type Config struct {
 	AllowedPrefixes                                                     []string
 	TTL                                                                 time.Duration
 	MaxAttempts, LimitPhone15m, LimitPhone24h, LimitIP1h, LimitGlobal1h int
+	LimitNotOnWA1h                                                      int
 }
 
 var digitsRe = regexp.MustCompile(`^[0-9]+$`)
@@ -52,6 +53,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		LimitPhone24h:   num("OTP_LIMIT_PHONE_24H", 10),
 		LimitIP1h:       num("OTP_LIMIT_IP_1H", 10),
 		LimitGlobal1h:   num("OTP_LIMIT_GLOBAL_1H", 200),
+		LimitNotOnWA1h:  num("OTP_LIMIT_NOT_ON_WA_1H", 10),
 	}
 	if firstErr != nil {
 		return Config{}, firstErr

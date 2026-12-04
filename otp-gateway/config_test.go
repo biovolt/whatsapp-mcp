@@ -26,7 +26,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if c.Listen != "127.0.0.1:8090" || c.BridgeURL != "http://127.0.0.1:8080" ||
 		c.DefaultCountry != "27" || len(c.AllowedPrefixes) != 1 || c.AllowedPrefixes[0] != "27" ||
 		c.TTL != 5*time.Minute || c.MaxAttempts != 5 || c.LimitPhone15m != 3 ||
-		c.LimitPhone24h != 10 || c.LimitIP1h != 10 || c.LimitGlobal1h != 200 ||
+		c.LimitPhone24h != 10 || c.LimitIP1h != 10 || c.LimitGlobal1h != 200 || c.LimitNotOnWA1h != 10 ||
 		c.SigningSecret != goodSecret || c.MessageTemplate != "Your code is {code}" {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
