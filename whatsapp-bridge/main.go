@@ -1955,8 +1955,60 @@ func extractDirectPathFromURL(url string) string {
 	return "/" + parts[1]
 }
 
+// checkNumberHandler answers POST /api/check-number {"phone":"<digits>"} with
+// {"on_whatsapp":bool}. The lookup is injected so it can be tested offline.
+func checkNumberHandler(isConnected func() bool, lookup func(ctx context.Context, phone string) (bool, error)) http.HandlerFunc {
+	reply := func(w http.ResponseWriter, status int, body map[string]any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(body)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Phone string `json:"phone"`
+		}
+		validPhone := json.NewDecoder(r.Body).Decode(&req) == nil && len(req.Phone) >= 7 && len(req.Phone) <= 15
+		for _, c := range req.Phone {
+			validPhone = validPhone && c >= '0' && c <= '9'
+		}
+		if !validPhone {
+			reply(w, http.StatusBadRequest, map[string]any{"error": "invalid_phone"})
+			return
+		}
+		if !isConnected() {
+			reply(w, http.StatusServiceUnavailable, map[string]any{"error": "not_connected"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		onWhatsApp, err := lookup(ctx, req.Phone)
+		if err != nil {
+			reply(w, http.StatusBadGateway, map[string]any{"error": "lookup_failed"})
+			return
+		}
+		reply(w, http.StatusOK, map[string]any{"on_whatsapp": onWhatsApp})
+	}
+}
+
 // Start a REST API server to expose the WhatsApp client functionality
 func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port int) {
+	// Handler for checking whether a number is on WhatsApp. IsOnWhatsApp takes
+	// digits only (whatsmeow user.go builds the JID from the string as given).
+	http.HandleFunc("/api/check-number", checkNumberHandler(client.IsConnected, func(ctx context.Context, phone string) (bool, error) {
+		res, err := client.IsOnWhatsApp(ctx, []string{phone})
+		if err != nil {
+			return false, err
+		}
+		if len(res) == 0 {
+			return false, fmt.Errorf("no lookup result for number")
+		}
+		return res[0].IsIn, nil
+	}))
+
 	// Handler for sending messages
 	http.HandleFunc("/api/send", func(w http.ResponseWriter, r *http.Request) {
 		// Only allow POST requests

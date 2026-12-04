@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -529,5 +531,71 @@ func TestValidatePoll(t *testing.T) {
 		if validatePoll(req) == "" {
 			t.Errorf("accepted %+v", req)
 		}
+	}
+}
+
+func postCheckNumber(h http.HandlerFunc, method, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(method, "/api/check-number", strings.NewReader(body)))
+	return rec
+}
+
+func TestCheckNumberHandler(t *testing.T) {
+	connected := func() bool { return true }
+	var gotPhone string
+	var calls int
+	lookup := func(result bool, err error) func(context.Context, string) (bool, error) {
+		return func(ctx context.Context, phone string) (bool, error) {
+			calls++
+			gotPhone = phone
+			if _, ok := ctx.Deadline(); !ok {
+				t.Error("lookup context has no deadline")
+			}
+			return result, err
+		}
+	}
+	cases := []struct {
+		name      string
+		connected func() bool
+		lookup    func(context.Context, string) (bool, error)
+		method    string
+		body      string
+		status    int
+		want      string
+		wantCalls int
+	}{
+		{"wrong method", connected, lookup(true, nil), http.MethodGet, "", 405, "", 0},
+		{"empty phone", connected, lookup(true, nil), http.MethodPost, `{"phone":""}`, 400, `{"error":"invalid_phone"}`, 0},
+		{"plus sign", connected, lookup(true, nil), http.MethodPost, `{"phone":"+27821234567"}`, 400, `{"error":"invalid_phone"}`, 0},
+		{"too short", connected, lookup(true, nil), http.MethodPost, `{"phone":"123456"}`, 400, `{"error":"invalid_phone"}`, 0},
+		{"too long", connected, lookup(true, nil), http.MethodPost, `{"phone":"1234567890123456"}`, 400, `{"error":"invalid_phone"}`, 0},
+		{"bad json", connected, lookup(true, nil), http.MethodPost, `nope`, 400, `{"error":"invalid_phone"}`, 0},
+		{"not connected", func() bool { return false }, lookup(true, nil), http.MethodPost, `{"phone":"27821234567"}`, 503, `{"error":"not_connected"}`, 0},
+		{"on whatsapp", connected, lookup(true, nil), http.MethodPost, `{"phone":"27821234567"}`, 200, `{"on_whatsapp":true}`, 1},
+		{"not on whatsapp", connected, lookup(false, nil), http.MethodPost, `{"phone":"27821234567"}`, 200, `{"on_whatsapp":false}`, 1},
+		{"lookup error", connected, lookup(false, errors.New("boom")), http.MethodPost, `{"phone":"27821234567"}`, 502, `{"error":"lookup_failed"}`, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			calls, gotPhone = 0, ""
+			rec := postCheckNumber(checkNumberHandler(c.connected, c.lookup), c.method, c.body)
+			if rec.Code != c.status {
+				t.Fatalf("status %d, want %d", rec.Code, c.status)
+			}
+			if c.want != "" {
+				if got := strings.TrimSpace(rec.Body.String()); got != c.want {
+					t.Fatalf("body %s, want %s", got, c.want)
+				}
+				if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+					t.Fatalf("content type %q", ct)
+				}
+			}
+			if calls != c.wantCalls {
+				t.Fatalf("lookup calls %d, want %d", calls, c.wantCalls)
+			}
+			if c.wantCalls == 1 && gotPhone != "27821234567" {
+				t.Fatalf("lookup phone %q", gotPhone)
+			}
+		})
 	}
 }
