@@ -57,7 +57,24 @@ func NewServer(cfg Config, sender Sender, clock func() time.Time) http.Handler {
 	return s
 }
 
-func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+// logWriter records the status and lets handlers attach a phone and reason so
+// ServeHTTP can write exactly one log line per request.
+type logWriter struct {
+	http.ResponseWriter
+	status        int
+	phone, reason string
+}
+
+func (l *logWriter) WriteHeader(status int) {
+	l.status = status
+	l.ResponseWriter.WriteHeader(status)
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	lw := &logWriter{ResponseWriter: w, status: http.StatusOK}
+	s.mux.ServeHTTP(lw, r)
+	log.Printf("path=%s status=%d phone=%s reason=%q", r.URL.Path, lw.status, maskPhone(lw.phone), lw.reason)
+}
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -105,7 +122,9 @@ func (s *server) post(h handlerFunc) http.HandlerFunc {
 			o = h(r.Context(), body, s.clock())
 		}
 		writeJSON(w, o.status, o.body)
-		log.Printf("path=%s status=%d phone=%s reason=%q", r.URL.Path, o.status, maskPhone(o.phone), o.reason)
+		if lw, ok := w.(*logWriter); ok {
+			lw.phone, lw.reason = o.phone, o.reason
+		}
 	}
 }
 

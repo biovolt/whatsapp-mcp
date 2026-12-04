@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -387,5 +389,27 @@ func TestHangingBridgeGives502AndCounts(t *testing.T) {
 	defer st.mu.Unlock()
 	if len(st.entries) != 0 {
 		t.Fatalf("%d codes stored", len(st.entries))
+	}
+}
+
+func TestEveryRequestLogsExactlyOneLine(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	hr := newHarness(t, nil)
+	hr.do("GET", "/healthz", nil, false)
+	hr.do("POST", "/nope", []byte(`{}`), true)
+	hr.send("0821234567", "203.0.113.7")
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("want 3 lines, got %d: %q", len(lines), buf.String())
+	}
+	for i, want := range []string{"path=/healthz status=200", "path=/nope status=404", "path=/v1/otp/send status=200 phone=*******4567"} {
+		if !strings.Contains(lines[i], want) {
+			t.Fatalf("line %d %q lacks %q", i, lines[i], want)
+		}
+	}
+	if strings.Contains(buf.String(), "27821234567") {
+		t.Fatal("full phone logged")
 	}
 }
