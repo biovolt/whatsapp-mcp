@@ -21,3 +21,7 @@ whatsapp-bridge/store/*.bak.*
 whatsapp-bridge/store
 otp-gateway/otp-gateway
 otp-gateway/otp-gateway.new
+
+# Planning docs (superpowers) are never committed to this public repo
+docs/superpowers/
+.superpowers/
