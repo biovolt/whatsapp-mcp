@@ -60,11 +60,12 @@ tunnel is the only way in.
 ## Install on cnwa
 
 The unit runs as user `whatsapp`, the same user as `whatsapp-bridge`
-(install.sh sets `SERVICE_USER=whatsapp`). Run as root on cnwa:
+(install.sh sets `SERVICE_USER=whatsapp`). Run as root on cnwa (git runs as `whatsapp`, which owns the checkout; git as root
+would fail with "dubious ownership"):
 
 ```
 cd /opt/whatsapp/whatsapp-mcp
-git pull --ff-only
+runuser -u whatsapp -- git pull --ff-only
 cp otp-gateway/otp-gateway.env.example /etc/otp-gateway.env
 chmod 600 /etc/otp-gateway.env
 nano /etc/otp-gateway.env        # set OTP_SIGNING_SECRET and OTP_MESSAGE_TEMPLATE

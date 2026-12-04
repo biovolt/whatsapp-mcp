@@ -49,11 +49,19 @@ as_owner env CGO_ENABLED=1 "$GO" build -buildvcs=false -o whatsapp-bridge.new .
 mv whatsapp-bridge.new whatsapp-bridge
 cd ..
 
+# An otp-gateway failure must not stop the bridge update below; it is reported
+# at the end (see the EXIT trap) and makes the script exit non-zero.
+otp_failed=false
+trap 'rc=$?; if [ "$rc" -eq 0 ] && $otp_failed; then echo "update: FAILED, otp-gateway was not updated (see above)" >&2; exit 1; fi' EXIT
 has_otp=false
 if systemctl cat otp-gateway >/dev/null 2>&1; then
   has_otp=true
   echo "update: building otp-gateway"
-  (cd otp-gateway && as_owner env CGO_ENABLED=0 "$GO" build -buildvcs=false -o otp-gateway.new . && mv otp-gateway.new otp-gateway)
+  if ! (cd otp-gateway && as_owner env CGO_ENABLED=0 "$GO" build -buildvcs=false -o otp-gateway.new . && mv otp-gateway.new otp-gateway); then
+    echo "update: FAILED, otp-gateway build failed; keeping the old binary" >&2
+    otp_failed=true
+    has_otp=false
+  fi
 fi
 
 has_mcp=false
@@ -89,11 +97,12 @@ if $has_otp; then
     sleep 1
   done
   if ! $otp_ok; then
-    echo "update: FAILED, otp-gateway did not answer /healthz. Recent log:"
+    echo "update: FAILED, otp-gateway did not answer /healthz. Recent log:" >&2
     journalctl -u otp-gateway -n 30 --no-pager
-    exit 1
+    otp_failed=true
+  else
+    echo "update: OK, otp-gateway is healthy"
   fi
-  echo "update: OK, otp-gateway is healthy"
 fi
 
 echo "update: waiting for the bridge to connect to WhatsApp"
