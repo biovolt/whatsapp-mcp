@@ -28,13 +28,18 @@ type fakeSender struct {
 	notOnWA  bool  // Check reports the number is not on WhatsApp
 	checkErr error // Check fails
 	checks   int
+	onCheck  func(ctx context.Context) // runs inside Check, before it answers
 }
 
 func (f *fakeSender) Check(ctx context.Context, phone string) (bool, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.checks++
-	return !f.notOnWA, f.checkErr
+	hook, notOnWA, err := f.onCheck, f.notOnWA, f.checkErr
+	f.mu.Unlock()
+	if hook != nil {
+		hook(ctx)
+	}
+	return !notOnWA, err
 }
 
 func (f *fakeSender) Send(ctx context.Context, recipient, message string) error {
@@ -95,6 +100,20 @@ func (hr *harness) do(method, path string, body []byte, sign bool) *httptest.Res
 func (hr *harness) send(phone, ip string) *httptest.ResponseRecorder {
 	b, _ := json.Marshal(map[string]string{"phone": phone, "client_ip": ip})
 	return hr.do("POST", "/v1/otp/send", b, true)
+}
+
+// sendConcurrent is send without touching the harness's shared nonce counter.
+func (hr *harness) sendConcurrent(phone, ip string, n int) *httptest.ResponseRecorder {
+	b, _ := json.Marshal(map[string]string{"phone": phone, "client_ip": ip})
+	ts := fmt.Sprint(hr.now.Unix())
+	nonce := fmt.Sprintf("conc%012d", n)
+	req := httptest.NewRequest("POST", "/v1/otp/send", bytes.NewReader(b))
+	req.Header.Set("X-Timestamp", ts)
+	req.Header.Set("X-Nonce", nonce)
+	req.Header.Set("X-Signature", Sign(testSecret, ts, nonce, "POST", "/v1/otp/send", b))
+	rec := httptest.NewRecorder()
+	hr.h.ServeHTTP(rec, req)
+	return rec
 }
 
 func (hr *harness) verify(id, code string) *httptest.ResponseRecorder {
@@ -545,4 +564,82 @@ func TestLookupFailureStoresNoCode(t *testing.T) {
 	if len(st.entries) != 0 || len(st.byPhone) != 0 {
 		t.Fatalf("failed lookup left a pending code: %d entries", len(st.entries))
 	}
+}
+
+func TestSlowLookupGives502WithinTheLookupTimeout(t *testing.T) {
+	if lookupTimeout > 5*time.Second {
+		t.Fatalf("lookupTimeout %v leaves too little of the 20 s budget for the send", lookupTimeout)
+	}
+	old := lookupTimeout
+	lookupTimeout = 100 * time.Millisecond
+	defer func() { lookupTimeout = old }()
+	hr := newHarness(t, nil)
+	hr.sender.onCheck = func(ctx context.Context) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+	hr.sender.checkErr = errors.New("timed out")
+	start := time.Now()
+	wantError(t, hr.send("0821234567", "203.0.113.7"), 502, "send_failed")
+	if el := time.Since(start); el > time.Second {
+		t.Fatalf("took %v", el)
+	}
+	if hr.sender.count() != 0 {
+		t.Fatal("send called after a failed lookup")
+	}
+}
+
+func TestConcurrentSendsCannotPassTheLimitDuringTheLookup(t *testing.T) {
+	hr := newHarness(t, nil) // LimitPhone15m is 3
+	const n = 12
+	release := make(chan struct{})
+	var inLookup sync.WaitGroup
+	inLookup.Add(n)
+	hr.sender.onCheck = func(ctx context.Context) {
+		inLookup.Done()
+		<-release
+	}
+	codes := make(chan int, n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			// distinct IPs so only the phone limit can refuse
+			codes <- hr.sendConcurrent("0821234567", fmt.Sprintf("203.0.113.%d", i+1), i).Code
+		}(i)
+	}
+	inLookup.Wait() // every request passed the first check and is inside the lookup
+	close(release)
+	ok, limited := 0, 0
+	for i := 0; i < n; i++ {
+		switch c := <-codes; c {
+		case 200:
+			ok++
+		case 429:
+			limited++
+		default:
+			t.Fatalf("status %d", c)
+		}
+	}
+	if ok != 3 || limited != n-3 {
+		t.Fatalf("ok=%d limited=%d, want 3 and %d", ok, limited, n-3)
+	}
+	if hr.sender.count() != 3 {
+		t.Fatalf("sent %d messages", hr.sender.count())
+	}
+}
+
+func TestLimitsRecordAtTheTimeAfterTheLookup(t *testing.T) {
+	hr := newHarness(t, func(c *Config) { c.LimitPhone15m = 1 })
+	t0 := hr.now
+	first := true
+	hr.sender.onCheck = func(ctx context.Context) {
+		if first {
+			first = false
+			hr.now = t0.Add(10 * time.Minute) // the lookup was slow
+		}
+	}
+	wantStatus(t, hr.send("0821234567", "203.0.113.7"), 200)
+	hr.now = t0.Add(16 * time.Minute) // 16 min after the request began, 6 after the lookup ended
+	wantError(t, hr.send("0821234567", "203.0.113.7"), 429, "rate_limited")
 }

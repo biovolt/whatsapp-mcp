@@ -23,7 +23,8 @@ it came from (fetched 2026-12-04). Anything the docs did not confirm says
 Error codes (JSON `{"error": "<code>"}`): `unauthorized` 401, `invalid_request`
 400, `invalid_phone` 400, `rate_limited` 429 (with `retry_after` seconds),
 `request_too_large` 413 (body over 4096 bytes), `method_not_allowed` 405,
-`send_failed` 502 (bridge down or slow), `not_on_whatsapp` 400 (the number has
+`send_failed` 502 (bridge down or slow, or the WhatsApp lookup failed, including
+when WhatsApp leaves the number out of its reply), `not_on_whatsapp` 400 (the number has
 no WhatsApp; nothing is sent), `internal_error` 500.
 
 A `not_on_whatsapp` reply, and a failed lookup (`send_failed`), only use up the

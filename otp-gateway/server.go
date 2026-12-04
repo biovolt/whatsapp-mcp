@@ -184,6 +184,10 @@ func ipKey(addr netip.Addr) string {
 	return addr.String()
 }
 
+// lookupTimeout bounds the WhatsApp lookup so lookup plus send stays under the
+// 20 s HTTP write timeout and the PHP client's 20 s timeout.
+var lookupTimeout = 5 * time.Second
+
 func rateLimited(phone string, retryAfter int) outcome {
 	return outcome{
 		status: http.StatusTooManyRequests,
@@ -214,7 +218,10 @@ func (s *server) handleSend(ctx context.Context, body []byte, now time.Time) out
 	// The lookup runs without limitMu (a network call), so admit again below
 	// to re-check and record atomically: another request may have used the
 	// limits in the meantime.
-	onWhatsApp, lookupErr := s.sender.Check(ctx, phone)
+	lookupCtx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	onWhatsApp, lookupErr := s.sender.Check(lookupCtx, phone)
+	cancel()
+	now = s.clock()
 	mode := recordAll
 	if lookupErr != nil || !onWhatsApp {
 		mode = recordGlobal
