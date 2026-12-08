@@ -816,6 +816,11 @@ def check_bridge_status() -> Dict[str, Any]:
         }
     }
 
+def build_sse_app():
+    """The ASGI app that serves the MCP server over SSE (MCP_TRANSPORT=sse)."""
+    return mcp.http_app(transport="sse")
+
+
 if __name__ == "__main__":
     # Get transport mode from environment variable
     # Default to 'stdio' for backward compatibility with local installations
@@ -836,7 +841,8 @@ if __name__ == "__main__":
         print(f"SSE transport listening on port {port}", file=sys.stderr)
         try:
             import uvicorn
-            uvicorn.run(mcp.sse_app(), host='0.0.0.0', port=port)
+            # websockets-sansio: uvicorn's 'auto' picks the deprecated websockets.legacy code.
+            uvicorn.run(build_sse_app(), host='0.0.0.0', port=port, ws='websockets-sansio')
         except ImportError:
             mcp.run(transport=transport_mode, host="127.0.0.1", port=port)
     else:
