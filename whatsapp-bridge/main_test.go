@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/types"
 	waLog "go.mau.fi/whatsmeow/util/log"
@@ -635,5 +636,169 @@ func TestLookupOnWhatsAppResults(t *testing.T) {
 		if on != c.want || (err != nil) != c.wantErr {
 			t.Errorf("%s: got %v, %v", c.name, on, err)
 		}
+	}
+}
+
+// setQRState sets the global pairing state for one test and restores it after.
+func setQRState(t *testing.T, code string, authenticated bool) {
+	t.Helper()
+	authMutex.Lock()
+	oldCode, oldAuth := currentQRCode, isAuthenticated
+	currentQRCode, isAuthenticated = code, authenticated
+	authMutex.Unlock()
+	t.Cleanup(func() {
+		authMutex.Lock()
+		currentQRCode, isAuthenticated = oldCode, oldAuth
+		authMutex.Unlock()
+	})
+}
+
+func qrState() (string, bool) {
+	authMutex.RLock()
+	defer authMutex.RUnlock()
+	return currentQRCode, isAuthenticated
+}
+
+// startQRLoop runs runQRLoop on ch and returns a channel with its result.
+func startQRLoop(ch <-chan whatsmeow.QRChannelItem) <-chan bool {
+	done := make(chan bool, 1)
+	go func() { done <- runQRLoop(ch) }()
+	return done
+}
+
+func waitForCode(t *testing.T, want string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if code, _ := qrState(); code == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	code, _ := qrState()
+	t.Fatalf("code on /qr = %q, want %q", code, want)
+}
+
+func loopResult(t *testing.T, done <-chan bool) bool {
+	t.Helper()
+	select {
+	case linked := <-done:
+		return linked
+	case <-time.After(2 * time.Second):
+		t.Fatal("QR loop did not end after the channel closed")
+		return false
+	}
+}
+
+// When the pairing channel ends without a link (codes ran out, or an error),
+// the code on /qr is dead: the loop must clear it and report "not linked",
+// so main exits and systemd restarts the bridge with fresh codes.
+func TestQRLoopClearsTheCodeWhenPairingEndsWithoutALink(t *testing.T) {
+	endings := []whatsmeow.QRChannelItem{
+		whatsmeow.QRChannelTimeout,
+		whatsmeow.QRChannelErrUnexpectedEvent,
+		whatsmeow.QRChannelClientOutdated,
+		{Event: whatsmeow.QRChannelEventError, Error: errors.New("pair failed")},
+	}
+	for _, end := range endings {
+		t.Run(end.Event, func(t *testing.T) {
+			setQRState(t, "", false)
+			ch := make(chan whatsmeow.QRChannelItem, 2)
+			done := startQRLoop(ch)
+
+			ch <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@first"}
+			waitForCode(t, "2@first")
+
+			ch <- end
+			close(ch) // whatsmeow closes the channel right after a final event
+			if loopResult(t, done) {
+				t.Error("loop reported a link, want none")
+			}
+			if code, auth := qrState(); code != "" || auth {
+				t.Errorf("after %q: code %q, authenticated %v; want no code, not authenticated", end.Event, code, auth)
+			}
+		})
+	}
+}
+
+func TestQRLoopSuccessLogsIn(t *testing.T) {
+	setQRState(t, "", false)
+	ch := make(chan whatsmeow.QRChannelItem, 2)
+	ch <- whatsmeow.QRChannelItem{Event: whatsmeow.QRChannelEventCode, Code: "2@first"}
+	ch <- whatsmeow.QRChannelSuccess
+	close(ch)
+	if !loopResult(t, startQRLoop(ch)) {
+		t.Error("loop reported no link after success")
+	}
+	if code, auth := qrState(); code != "" || !auth {
+		t.Errorf("code %q, authenticated %v; want no code, authenticated", code, auth)
+	}
+}
+
+func getQRPage(t *testing.T) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	serveQRPage(rec, httptest.NewRequest(http.MethodGet, "/qr", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	return rec.Body.String()
+}
+
+func TestQRPageWithoutACodeWaitsAndReloadsEvery3s(t *testing.T) {
+	setQRState(t, "", false)
+	body := getQRPage(t)
+	if strings.Contains(body, `id="qrcode"`) {
+		t.Error("page shows a QR code while there is none")
+	}
+	if !strings.Contains(body, `<meta http-equiv="refresh" content="3">`) {
+		t.Error("waiting page does not reload every 3 s")
+	}
+}
+
+// Codes change every 20 s, so the page must reload well inside that.
+func TestQRPageWithACodeReloadsEvery5s(t *testing.T) {
+	setQRState(t, "2@live", false)
+	body := getQRPage(t)
+	if !strings.Contains(body, `const qrText = "2@live";`) {
+		t.Error("page does not show the current code")
+	}
+	if !strings.Contains(body, "}, 5000);") {
+		t.Error("QR page does not reload every 5 s")
+	}
+}
+
+// whatsmeow sends LoggedOut first and deletes the device from the store just
+// after. handleLoggedOut must mark the bridge logged out and only return
+// (so main can exit and restart into the QR flow) once the device is gone.
+func TestLoggedOutWaitsForTheDeviceToBeDeleted(t *testing.T) {
+	setQRState(t, "", true)
+	checks := 0
+	deviceGone := func() bool {
+		checks++
+		if _, auth := qrState(); auth {
+			t.Error("still authenticated while waiting for the device to be deleted")
+		}
+		return checks == 3
+	}
+	handleLoggedOut(waLog.Noop, deviceGone, 5*time.Second)
+	if checks != 3 {
+		t.Errorf("checked the store %d times, want it to wait until the 3rd check finds the device gone", checks)
+	}
+	if code, auth := qrState(); code != "" || auth {
+		t.Errorf("code %q, authenticated %v; want no code, not authenticated", code, auth)
+	}
+}
+
+func TestLoggedOutGivesUpWaitingAfterTheTimeout(t *testing.T) {
+	setQRState(t, "", true)
+	checks := 0
+	start := time.Now()
+	handleLoggedOut(waLog.Noop, func() bool { checks++; return false }, 300*time.Millisecond)
+	if took := time.Since(start); took < 300*time.Millisecond || took > 2*time.Second {
+		t.Errorf("returned after %v, want just after the 300ms timeout", took)
+	}
+	if checks < 2 {
+		t.Errorf("checked the store %d times, want it to keep checking until the timeout", checks)
 	}
 }

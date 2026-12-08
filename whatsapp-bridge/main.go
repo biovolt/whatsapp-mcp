@@ -2009,6 +2009,370 @@ func checkNumberHandler(isConnected func() bool, lookup func(ctx context.Context
 	}
 }
 
+// serveQRPage serves /qr: the link-a-device QR code, a waiting page, or "authenticated".
+func serveQRPage(w http.ResponseWriter, r *http.Request) {
+	authMutex.RLock()
+	qrCode := currentQRCode
+	authenticated := isAuthenticated
+	authMutex.RUnlock()
+
+	if authenticated {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WhatsApp Authentication</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%%, #764ba2 100%%);
+            margin: 0;
+            padding: 20px;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .container {
+            background: white;
+            border-radius: 20px;
+            padding: 40px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+            text-align: center;
+            max-width: 500px;
+            width: 100%%;
+        }
+        .success-icon {
+            font-size: 60px;
+            color: #25D366;
+            margin-bottom: 20px;
+        }
+        h1 {
+            color: #333;
+            margin-bottom: 20px;
+            font-weight: 600;
+        }
+        .status {
+            background: #E8F5E8;
+            color: #155724;
+            padding: 15px;
+            border-radius: 10px;
+            margin: 20px 0;
+            border: 1px solid #C3E6CB;
+        }
+        .refresh-btn {
+            background: #25D366;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 16px;
+            margin-top: 20px;
+            transition: background 0.3s;
+        }
+        .refresh-btn:hover {
+            background: #20B954;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="success-icon">&#10004;</div>
+        <h1>WhatsApp Authentication</h1>
+        <div class="status">
+            <strong>Status:</strong> Successfully authenticated and connected to WhatsApp!
+        </div>
+        <p>Your WhatsApp bridge is ready to use. You can now send and receive messages through the API.</p>
+        <button class="refresh-btn" onclick="location.reload()">Refresh Status</button>
+    </div>
+</body>
+</html>`)
+		return
+	}
+
+	if qrCode == "" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(w, `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WhatsApp Authentication</title>
+    <meta http-equiv="refresh" content="3">
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%%, #764ba2 100%%);
+            margin: 0;
+            padding: 20px;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .container {
+            background: white;
+            border-radius: 20px;
+            padding: 40px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+            text-align: center;
+            max-width: 500px;
+            width: 100%%;
+        }
+        .loading {
+            font-size: 60px;
+            margin-bottom: 20px;
+            animation: spin 2s linear infinite;
+        }
+        @keyframes spin {
+            0%% { transform: rotate(0deg); }
+            100%% { transform: rotate(360deg); }
+        }
+        h1 {
+            color: #333;
+            margin-bottom: 20px;
+            font-weight: 600;
+        }
+        .status {
+            background: #FFF3CD;
+            color: #856404;
+            padding: 15px;
+            border-radius: 10px;
+            margin: 20px 0;
+            border: 1px solid #FFEAA7;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="loading">&#8987;</div>
+        <h1>WhatsApp Authentication</h1>
+        <div class="status">
+            <strong>Status:</strong> Generating QR code...
+        </div>
+        <p>Please wait while we prepare your QR code for scanning.</p>
+        <p><small>This page will refresh automatically.</small></p>
+    </div>
+</body>
+</html>`)
+		return
+	}
+
+	// Generate QR code as SVG
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	qrTemplate := `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WhatsApp QR Code</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%%, #764ba2 100%%);
+            margin: 0;
+            padding: 20px;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .container {
+            background: white;
+            border-radius: 20px;
+            padding: 40px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+            text-align: center;
+            max-width: 500px;
+            width: 100%%;
+        }
+        .whatsapp-logo {
+            font-size: 60px;
+            margin-bottom: 20px;
+        }
+        h1 {
+            color: #333;
+            margin-bottom: 10px;
+            font-weight: 600;
+        }
+        .subtitle {
+            color: #666;
+            margin-bottom: 30px;
+            font-size: 16px;
+        }
+        .qr-container {
+            background: #f8f9fa;
+            padding: 20px;
+            border-radius: 15px;
+            margin: 30px 0;
+            display: inline-block;
+        }
+        .instructions {
+            background: #E3F2FD;
+            color: #1565C0;
+            padding: 20px;
+            border-radius: 10px;
+            margin: 20px 0;
+            text-align: left;
+        }
+        .instructions h3 {
+            margin-top: 0;
+            color: #1565C0;
+        }
+        .instructions ol {
+            margin: 10px 0;
+            padding-left: 20px;
+        }
+        .instructions li {
+            margin: 8px 0;
+        }
+        .refresh-btn {
+            background: #25D366;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 16px;
+            margin-top: 20px;
+            transition: background 0.3s;
+        }
+        .refresh-btn:hover {
+            background: #20B954;
+        }
+        .warning {
+            background: #FFF3CD;
+            color: #856404;
+            padding: 15px;
+            border-radius: 10px;
+            margin: 20px 0;
+            border: 1px solid #FFEAA7;
+            font-size: 14px;
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <div class="whatsapp-logo">&#128172;</div>
+        <h1>WhatsApp Web QR Code</h1>
+        <p class="subtitle">Scan this QR code with your WhatsApp mobile app</p>
+
+        <div class="qr-container">
+            <canvas id="qrcode"></canvas>
+        </div>
+
+        <div class="instructions">
+            <h3>How to scan:</h3>
+            <ol>
+                <li>Open WhatsApp on your phone</li>
+                <li>Tap <strong>Menu</strong> or <strong>Settings</strong></li>
+                <li>Tap <strong>Linked Devices</strong></li>
+                <li>Tap <strong>Link a Device</strong></li>
+                <li>Point your phone at this screen to capture the code</li>
+            </ol>
+        </div>
+
+        <div class="warning">
+            This QR code expires after a few minutes. Refresh the page if needed.
+        </div>
+
+        <button class="refresh-btn" onclick="location.reload()">Refresh QR Code</button>
+    </div>
+
+    <script>
+        // Generate QR code using qrcode-generator library
+        const qrText = "{{.QRCode}}";
+        const canvas = document.getElementById('qrcode');
+
+        try {
+            const qr = qrcode(0, 'L');
+            qr.addData(qrText);
+            qr.make();
+
+            const moduleCount = qr.getModuleCount();
+            const cellSize = Math.max(6, Math.floor(320 / moduleCount));
+            const canvasSize = cellSize * moduleCount;
+
+            canvas.width = canvasSize;
+            canvas.height = canvasSize;
+
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, canvasSize, canvasSize);
+
+            ctx.imageSmoothingEnabled = false;
+            for (let row = 0; row < moduleCount; row++) {
+                for (let col = 0; col < moduleCount; col++) {
+                    if (qr.isDark(row, col)) {
+                        ctx.fillStyle = '#000000';
+                        ctx.fillRect(col * cellSize, row * cellSize, cellSize, cellSize);
+                    }
+                }
+            }
+        } catch (error) {
+            if (typeof QRCode !== 'undefined') {
+                try {
+                    const ctx = canvas.getContext('2d');
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                    QRCode.toCanvas(canvas, qrText, {
+                        width: 320,
+                        margin: 2,
+                        color: {
+                            dark: '#000000',
+                            light: '#FFFFFF'
+                        },
+                        errorCorrectionLevel: 'L'
+                    }, function(error) {
+                        if (error) {
+                            canvas.parentElement.innerHTML = '<p style="color: red;">Both QR code methods failed. Please refresh the page.</p>';
+                        }
+                    });
+                } catch (error2) {
+                    canvas.parentElement.innerHTML = '<p style="color: red;">All QR code generation methods failed: ' + error.message + '</p>';
+                }
+            } else {
+                canvas.parentElement.innerHTML = '<p style="color: red;">QR Code generation failed: ' + error.message + '</p>';
+            }
+        }
+
+        // Reload every 5 seconds: WhatsApp replaces the code every 20 seconds
+        setTimeout(() => {
+            location.reload();
+        }, 5000);
+    </script>
+</body>
+</html>`
+
+	tmpl, err := template.New("qr").Parse(qrTemplate)
+	if err != nil {
+		http.Error(w, "Template error", http.StatusInternalServerError)
+		return
+	}
+
+	// Properly escape QR code for JavaScript template
+	escapedQR := strings.ReplaceAll(qrCode, `\`, `\\`)
+	escapedQR = strings.ReplaceAll(escapedQR, `"`, `\"`)
+	escapedQR = strings.ReplaceAll(escapedQR, "\n", "\\n")
+	escapedQR = strings.ReplaceAll(escapedQR, "\r", "\\r")
+
+	data := struct {
+		QRCode string
+	}{
+		QRCode: escapedQR,
+	}
+
+	err = tmpl.Execute(w, data)
+	if err != nil {
+		http.Error(w, "Template execution error", http.StatusInternalServerError)
+	}
+}
+
 // Start a REST API server to expose the WhatsApp client functionality
 func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port int) {
 	// Handler for checking whether a number is on WhatsApp.
@@ -3152,368 +3516,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 	})
 
 	// Handler for QR code HTML page
-	http.HandleFunc("/qr", func(w http.ResponseWriter, r *http.Request) {
-		authMutex.RLock()
-		qrCode := currentQRCode
-		authenticated := isAuthenticated
-		authMutex.RUnlock()
-
-		if authenticated {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>WhatsApp Authentication</title>
-    <style>
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%%, #764ba2 100%%);
-            margin: 0;
-            padding: 20px;
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-        .container {
-            background: white;
-            border-radius: 20px;
-            padding: 40px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
-            text-align: center;
-            max-width: 500px;
-            width: 100%%;
-        }
-        .success-icon {
-            font-size: 60px;
-            color: #25D366;
-            margin-bottom: 20px;
-        }
-        h1 {
-            color: #333;
-            margin-bottom: 20px;
-            font-weight: 600;
-        }
-        .status {
-            background: #E8F5E8;
-            color: #155724;
-            padding: 15px;
-            border-radius: 10px;
-            margin: 20px 0;
-            border: 1px solid #C3E6CB;
-        }
-        .refresh-btn {
-            background: #25D366;
-            color: white;
-            border: none;
-            padding: 12px 24px;
-            border-radius: 8px;
-            cursor: pointer;
-            font-size: 16px;
-            margin-top: 20px;
-            transition: background 0.3s;
-        }
-        .refresh-btn:hover {
-            background: #20B954;
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="success-icon">&#10004;</div>
-        <h1>WhatsApp Authentication</h1>
-        <div class="status">
-            <strong>Status:</strong> Successfully authenticated and connected to WhatsApp!
-        </div>
-        <p>Your WhatsApp bridge is ready to use. You can now send and receive messages through the API.</p>
-        <button class="refresh-btn" onclick="location.reload()">Refresh Status</button>
-    </div>
-</body>
-</html>`)
-			return
-		}
-
-		if qrCode == "" {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>WhatsApp Authentication</title>
-    <meta http-equiv="refresh" content="3">
-    <style>
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%%, #764ba2 100%%);
-            margin: 0;
-            padding: 20px;
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-        .container {
-            background: white;
-            border-radius: 20px;
-            padding: 40px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
-            text-align: center;
-            max-width: 500px;
-            width: 100%%;
-        }
-        .loading {
-            font-size: 60px;
-            margin-bottom: 20px;
-            animation: spin 2s linear infinite;
-        }
-        @keyframes spin {
-            0%% { transform: rotate(0deg); }
-            100%% { transform: rotate(360deg); }
-        }
-        h1 {
-            color: #333;
-            margin-bottom: 20px;
-            font-weight: 600;
-        }
-        .status {
-            background: #FFF3CD;
-            color: #856404;
-            padding: 15px;
-            border-radius: 10px;
-            margin: 20px 0;
-            border: 1px solid #FFEAA7;
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="loading">&#8987;</div>
-        <h1>WhatsApp Authentication</h1>
-        <div class="status">
-            <strong>Status:</strong> Generating QR code...
-        </div>
-        <p>Please wait while we prepare your QR code for scanning.</p>
-        <p><small>This page will refresh automatically.</small></p>
-    </div>
-</body>
-</html>`)
-			return
-		}
-
-		// Generate QR code as SVG
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		qrTemplate := `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>WhatsApp QR Code</title>
-    <style>
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-            background: linear-gradient(135deg, #667eea 0%%, #764ba2 100%%);
-            margin: 0;
-            padding: 20px;
-            min-height: 100vh;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-        .container {
-            background: white;
-            border-radius: 20px;
-            padding: 40px;
-            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
-            text-align: center;
-            max-width: 500px;
-            width: 100%%;
-        }
-        .whatsapp-logo {
-            font-size: 60px;
-            margin-bottom: 20px;
-        }
-        h1 {
-            color: #333;
-            margin-bottom: 10px;
-            font-weight: 600;
-        }
-        .subtitle {
-            color: #666;
-            margin-bottom: 30px;
-            font-size: 16px;
-        }
-        .qr-container {
-            background: #f8f9fa;
-            padding: 20px;
-            border-radius: 15px;
-            margin: 30px 0;
-            display: inline-block;
-        }
-        .instructions {
-            background: #E3F2FD;
-            color: #1565C0;
-            padding: 20px;
-            border-radius: 10px;
-            margin: 20px 0;
-            text-align: left;
-        }
-        .instructions h3 {
-            margin-top: 0;
-            color: #1565C0;
-        }
-        .instructions ol {
-            margin: 10px 0;
-            padding-left: 20px;
-        }
-        .instructions li {
-            margin: 8px 0;
-        }
-        .refresh-btn {
-            background: #25D366;
-            color: white;
-            border: none;
-            padding: 12px 24px;
-            border-radius: 8px;
-            cursor: pointer;
-            font-size: 16px;
-            margin-top: 20px;
-            transition: background 0.3s;
-        }
-        .refresh-btn:hover {
-            background: #20B954;
-        }
-        .warning {
-            background: #FFF3CD;
-            color: #856404;
-            padding: 15px;
-            border-radius: 10px;
-            margin: 20px 0;
-            border: 1px solid #FFEAA7;
-            font-size: 14px;
-        }
-    </style>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
-</head>
-<body>
-    <div class="container">
-        <div class="whatsapp-logo">&#128172;</div>
-        <h1>WhatsApp Web QR Code</h1>
-        <p class="subtitle">Scan this QR code with your WhatsApp mobile app</p>
-
-        <div class="qr-container">
-            <canvas id="qrcode"></canvas>
-        </div>
-
-        <div class="instructions">
-            <h3>How to scan:</h3>
-            <ol>
-                <li>Open WhatsApp on your phone</li>
-                <li>Tap <strong>Menu</strong> or <strong>Settings</strong></li>
-                <li>Tap <strong>Linked Devices</strong></li>
-                <li>Tap <strong>Link a Device</strong></li>
-                <li>Point your phone at this screen to capture the code</li>
-            </ol>
-        </div>
-
-        <div class="warning">
-            This QR code expires after a few minutes. Refresh the page if needed.
-        </div>
-
-        <button class="refresh-btn" onclick="location.reload()">Refresh QR Code</button>
-    </div>
-
-    <script>
-        // Generate QR code using qrcode-generator library
-        const qrText = "{{.QRCode}}";
-        const canvas = document.getElementById('qrcode');
-
-        try {
-            const qr = qrcode(0, 'L');
-            qr.addData(qrText);
-            qr.make();
-
-            const moduleCount = qr.getModuleCount();
-            const cellSize = Math.max(6, Math.floor(320 / moduleCount));
-            const canvasSize = cellSize * moduleCount;
-
-            canvas.width = canvasSize;
-            canvas.height = canvasSize;
-
-            const ctx = canvas.getContext('2d');
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, canvasSize, canvasSize);
-
-            ctx.imageSmoothingEnabled = false;
-            for (let row = 0; row < moduleCount; row++) {
-                for (let col = 0; col < moduleCount; col++) {
-                    if (qr.isDark(row, col)) {
-                        ctx.fillStyle = '#000000';
-                        ctx.fillRect(col * cellSize, row * cellSize, cellSize, cellSize);
-                    }
-                }
-            }
-        } catch (error) {
-            if (typeof QRCode !== 'undefined') {
-                try {
-                    const ctx = canvas.getContext('2d');
-                    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-                    QRCode.toCanvas(canvas, qrText, {
-                        width: 320,
-                        margin: 2,
-                        color: {
-                            dark: '#000000',
-                            light: '#FFFFFF'
-                        },
-                        errorCorrectionLevel: 'L'
-                    }, function(error) {
-                        if (error) {
-                            canvas.parentElement.innerHTML = '<p style="color: red;">Both QR code methods failed. Please refresh the page.</p>';
-                        }
-                    });
-                } catch (error2) {
-                    canvas.parentElement.innerHTML = '<p style="color: red;">All QR code generation methods failed: ' + error.message + '</p>';
-                }
-            } else {
-                canvas.parentElement.innerHTML = '<p style="color: red;">QR Code generation failed: ' + error.message + '</p>';
-            }
-        }
-
-        // Auto-refresh every 30 seconds to check for new QR codes
-        setTimeout(() => {
-            location.reload();
-        }, 30000);
-    </script>
-</body>
-</html>`
-
-		tmpl, err := template.New("qr").Parse(qrTemplate)
-		if err != nil {
-			http.Error(w, "Template error", http.StatusInternalServerError)
-			return
-		}
-
-		// Properly escape QR code for JavaScript template
-		escapedQR := strings.ReplaceAll(qrCode, `\`, `\\`)
-		escapedQR = strings.ReplaceAll(escapedQR, `"`, `\"`)
-		escapedQR = strings.ReplaceAll(escapedQR, "\n", "\\n")
-		escapedQR = strings.ReplaceAll(escapedQR, "\r", "\\r")
-
-		data := struct {
-			QRCode string
-		}{
-			QRCode: escapedQR,
-		}
-
-		err = tmpl.Execute(w, data)
-		if err != nil {
-			http.Error(w, "Template execution error", http.StatusInternalServerError)
-		}
-	})
+	http.HandleFunc("/qr", serveQRPage)
 
 	// Handler for status dashboard
 	http.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
@@ -3644,6 +3647,78 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 	}()
 }
 
+// handleLoggedOut marks the bridge logged out, then waits (up to timeout) until
+// whatsmeow has deleted the device from the store, which it does just after
+// sending LoggedOut. The caller then exits, and the restart starts the QR flow.
+func handleLoggedOut(logger waLog.Logger, deviceGone func() bool, timeout time.Duration) {
+	authMutex.Lock()
+	isAuthenticated = false
+	currentQRCode = ""
+	authMutex.Unlock()
+	logger.Warnf("Device logged out; exiting for a restart into the QR flow")
+
+	deadline := time.Now().Add(timeout)
+	for !deviceGone() {
+		if time.Now().After(deadline) {
+			logger.Errorf("Device still in the store %v after logout; exiting anyway", timeout)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// runQRLoop shows each pairing code from qrChan on /qr and the terminal.
+// It returns true when the phone linked, false when the channel closed without
+// a link; the code on /qr is then cleared.
+func runQRLoop(qrChan <-chan whatsmeow.QRChannelItem) bool {
+	// Print QR code for pairing with phone and update global state
+	for evt := range qrChan {
+		if evt.Event == "code" {
+			// Update QR code if it's different or if we haven't set one yet
+			authMutex.Lock()
+			if currentQRCode != evt.Code || currentQRCode == "" {
+				// Prevent too rapid updates of the same QR code (spam protection)
+				if currentQRCode == evt.Code && time.Since(lastQRUpdate) < 5*time.Second {
+					authMutex.Unlock()
+					fmt.Printf("QR code spam protection - same code too soon\n")
+				} else {
+					currentQRCode = evt.Code
+					isAuthenticated = false
+					lastQRUpdate = time.Now()
+
+					// Debug: Print raw QR code to see what it contains
+					fmt.Printf("DEBUG - Raw QR Code: %q\n", evt.Code)
+
+					authMutex.Unlock()
+
+					fmt.Println("\nScan this QR code with your WhatsApp app:")
+					qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
+					fmt.Printf("\nQR Code is also available at: %s/qr\n", getPublicBaseURL())
+				}
+			} else {
+				authMutex.Unlock()
+				fmt.Printf("QR code unchanged, still available at: %s/qr\n", getPublicBaseURL())
+			}
+		} else if evt.Event == "success" {
+			// Update authentication state
+			authMutex.Lock()
+			currentQRCode = ""
+			isAuthenticated = true
+			authMutex.Unlock()
+
+			return true
+		} else {
+			fmt.Printf("QR pairing event %q (error: %v)\n", evt.Event, evt.Error)
+		}
+	}
+	// whatsmeow closes the channel right after its final event (timeout,
+	// error, err-*). Without a link the last code is dead: take it off /qr.
+	authMutex.Lock()
+	currentQRCode = ""
+	authMutex.Unlock()
+	return false
+}
+
 func main() {
 	// Set up logger
 	logger := waLog.Stdout("Client", "INFO", true)
@@ -3718,12 +3793,17 @@ func main() {
 			logger.Infof("Connected to WhatsApp")
 
 		case *events.LoggedOut:
-			logger.Warnf("Device logged out, please scan QR code to log in again")
+			handleLoggedOut(logger, func() bool {
+				devices, err := container.GetAllDevices(context.Background())
+				if err != nil {
+					logger.Errorf("Checking the store after logout: %v", err)
+					return false
+				}
+				return len(devices) == 0
+			}, 10*time.Second)
+			os.Exit(1)
 		}
 	})
-
-	// Create channel to track connection success
-	connected := make(chan bool, 1)
 
 	// Connect to WhatsApp
 	if client.Store.ID == nil {
@@ -3735,54 +3815,12 @@ func main() {
 			return
 		}
 
-		// Print QR code for pairing with phone and update global state
-		for evt := range qrChan {
-			if evt.Event == "code" {
-				// Update QR code if it's different or if we haven't set one yet
-				authMutex.Lock()
-				if currentQRCode != evt.Code || currentQRCode == "" {
-					// Prevent too rapid updates of the same QR code (spam protection)
-					if currentQRCode == evt.Code && time.Since(lastQRUpdate) < 5*time.Second {
-						authMutex.Unlock()
-						fmt.Printf("QR code spam protection - same code too soon\n")
-					} else {
-						currentQRCode = evt.Code
-						isAuthenticated = false
-						lastQRUpdate = time.Now()
-
-						// Debug: Print raw QR code to see what it contains
-						fmt.Printf("DEBUG - Raw QR Code: %q\n", evt.Code)
-
-						authMutex.Unlock()
-
-						fmt.Println("\nScan this QR code with your WhatsApp app:")
-						qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
-						fmt.Printf("\nQR Code is also available at: %s/qr\n", getPublicBaseURL())
-					}
-				} else {
-					authMutex.Unlock()
-					fmt.Printf("QR code unchanged, still available at: %s/qr\n", getPublicBaseURL())
-				}
-			} else if evt.Event == "success" {
-				// Update authentication state
-				authMutex.Lock()
-				currentQRCode = ""
-				isAuthenticated = true
-				authMutex.Unlock()
-
-				connected <- true
-				break
-			}
+		if !runQRLoop(qrChan) {
+			// systemd (Restart=always) starts the bridge again with fresh codes.
+			logger.Errorf("No phone linked before the QR codes ran out; exiting for a restart with fresh codes")
+			os.Exit(1)
 		}
-
-		// Wait for connection
-		select {
-		case <-connected:
-			fmt.Println("\nSuccessfully connected and authenticated!")
-		case <-time.After(3 * time.Minute):
-			logger.Errorf("Timeout waiting for QR code scan")
-			return
-		}
+		fmt.Println("\nSuccessfully connected and authenticated!")
 	} else {
 		// Already logged in, just connect
 		err = client.Connect()
@@ -3796,8 +3834,6 @@ func main() {
 		currentQRCode = ""
 		isAuthenticated = true
 		authMutex.Unlock()
-
-		connected <- true
 	}
 
 	// Wait a moment for connection to stabilize
